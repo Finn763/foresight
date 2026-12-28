@@ -49,9 +49,11 @@ Try a read-only question.
 
 Use `/quit` inside the interactive terminal. Read-only questions and scenario calculations do not rewrite the ledger. A write requires a TUI confirmation or a single-request grant such as `--allow predict`, `--allow discover` or `--allow research`.
 
-### Local Qwen mode · offline interaction
+### Pluggable model providers
 
-The repository still supports the authenticated local Qwen runtime for offline work and isolated installations. A local model does not call DeepSeek. The current private host can select DeepSeek for interaction while retaining the Qwen files for an explicit local or offline run.
+Foresight keeps the ledger, research workflow, independent verification and scoring separate from the model vendor. This checkout uses DeepSeek Flash through the configured provider adapter. Another model provider is added at that boundary with its endpoint, model identity, credentials, structured-output behavior, tool behavior, usage accounting and tests.
+
+The packaged local runtime is an optional reference provider for offline work and isolated installations. It is an installation choice and does not define the forecasting architecture. The project wrapper never silently changes providers when a selected provider fails.
 
 ```powershell
 python -I -X utf8 scripts/setup_pi.py --install 'D:\Apps\Foresight' --download-model
@@ -89,7 +91,7 @@ Autonomy has explicit boundaries. The agent can discover, research, forecast, ve
 | Boundary | What it does | What happens when it is unavailable |
 |---|---|---|
 | DeepSeek `deepseek-flash` | Drives the configured interaction and research calls through the project wrapper | The request fails safely, records the failure and respects the budget lock |
-| Local Qwen runtime | Provides an authenticated offline or local inference profile | Foresight reports the local runtime failure and does not silently switch providers |
+| Configured model provider | Supplies the selected model through the project adapter and records model identity and usage | Foresight reports the provider failure and does not silently switch providers |
 | Official sources | Supply calendars, APIs, filings and other resolution evidence | The affected question waits, and health can become `degraded` |
 | PostgreSQL ledger | Stores leases, rules, evidence, freezes, resolutions, scores, alerts and expenses | The host stops the affected write path instead of continuing against an empty database |
 | DuckDB / Parquet snapshots | Separate long-running analysis and exports from online writes | Analysis is unavailable while the online ledger remains distinct |

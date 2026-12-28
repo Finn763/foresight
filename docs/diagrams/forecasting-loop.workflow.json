@@ -1,0 +1,401 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Foresight autonomous forecasting loop",
+    "locale": "en",
+    "subtitle": "Discovery, evidence, freeze, independent resolution and measured follow-up",
+    "output": "docs/diagrams/forecasting-loop.html",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "repository": {
+      "url": "https://github.com/Finn763/foresight",
+      "provider": "github",
+      "revision": "c0125945343ee78eb1508ebcc5e9243384ca6a0b"
+    }
+  },
+  "lanes": [
+    {
+      "id": "host",
+      "label": "Host"
+    },
+    {
+      "id": "agent",
+      "label": "Agent"
+    },
+    {
+      "id": "ledger",
+      "label": "Ledger"
+    },
+    {
+      "id": "official",
+      "label": "Sources"
+    },
+    {
+      "id": "review",
+      "label": "Review",
+      "variant": "exception"
+    }
+  ],
+  "phases": [
+    {
+      "id": "discover",
+      "label": "Discover",
+      "nodeIds": [
+        "tick",
+        "discover",
+        "qualify",
+        "skip"
+      ]
+    },
+    {
+      "id": "research",
+      "label": "Research + freeze",
+      "variant": "emphasis",
+      "nodeIds": [
+        "research",
+        "freeze"
+      ]
+    },
+    {
+      "id": "resolve",
+      "label": "Resolve + learn",
+      "variant": "dashed",
+      "nodeIds": [
+        "official-check",
+        "resolve",
+        "score",
+        "brief",
+        "conflict"
+      ]
+    }
+  ],
+  "mainPath": [
+    "tick",
+    "discover",
+    "qualify",
+    "research",
+    "freeze",
+    "official-check",
+    "resolve",
+    "score",
+    "brief"
+  ],
+  "nodes": [
+    {
+      "id": "tick",
+      "lane": "host",
+      "type": "backend",
+      "icon": "clock",
+      "label": "Cycle",
+      "explanation": "The resident host wakes the next eligible cycle and records the lease before doing work.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 9,
+          "end_line": 14,
+          "label": "resident workflow"
+        }
+      ]
+    },
+    {
+      "id": "discover",
+      "lane": "host",
+      "type": "backend",
+      "icon": "search",
+      "label": "Discover",
+      "explanation": "The agent looks for events with a stable subject, deadline and future verification path.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 79,
+          "end_line": 79,
+          "label": "autonomous discovery"
+        }
+      ]
+    },
+    {
+      "id": "qualify",
+      "lane": "host",
+      "type": "security",
+      "icon": "filter",
+      "label": "Qualify",
+      "explanation": "Only questions with a stable verifier, available budget and sufficient lead time enter the formal path.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 79,
+          "end_line": 80,
+          "label": "qualification boundary"
+        }
+      ]
+    },
+    {
+      "id": "research",
+      "lane": "agent",
+      "type": "backend",
+      "icon": "bot",
+      "label": "Research",
+      "explanation": "The selected model reads permitted material, checks counter-evidence and records competing hypotheses with timestamps.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 14,
+          "end_line": 18,
+          "label": "research and evidence"
+        }
+      ]
+    },
+    {
+      "id": "freeze",
+      "lane": "ledger",
+      "type": "database",
+      "icon": "lock",
+      "label": "Freeze",
+      "explanation": "A transaction seals the registered rule, forecast, arms and input list before any applicable market quote.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 17,
+          "end_line": 21,
+          "label": "freeze before quote"
+        }
+      ]
+    },
+    {
+      "id": "official-check",
+      "lane": "official",
+      "type": "external",
+      "icon": "globe",
+      "label": "Official source",
+      "explanation": "The verifier obtains the eligible official observation and keeps the source version and retrieval receipt.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 15,
+          "end_line": 16,
+          "label": "official source"
+        }
+      ]
+    },
+    {
+      "id": "resolve",
+      "lane": "ledger",
+      "type": "backend",
+      "icon": "security",
+      "label": "Resolve",
+      "explanation": "The independent verifier applies the registered operator, unit, interval and revision policy. Conflicts remain visible for review.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 22,
+          "end_line": 39,
+          "label": "independent resolution"
+        }
+      ]
+    },
+    {
+      "id": "score",
+      "lane": "ledger",
+      "type": "database",
+      "icon": "chart",
+      "label": "Score",
+      "explanation": "Only eligible resolved questions contribute to the registered scores, comparisons and candidate diagnostics.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 26,
+          "end_line": 32,
+          "label": "score and compare"
+        }
+      ]
+    },
+    {
+      "id": "brief",
+      "lane": "review",
+      "type": "frontend",
+      "icon": "doc",
+      "label": "Brief",
+      "explanation": "The interface reports current state, sample sizes, abstentions, alerts and the evidence needed for follow-up.",
+      "sources": [
+        {
+          "path": "README.md",
+          "line": 4,
+          "end_line": 5,
+          "label": "sample and abstention reporting"
+        }
+      ]
+    },
+    {
+      "id": "skip",
+      "lane": "review",
+      "type": "security",
+      "icon": "waiting",
+      "label": "Skip",
+      "explanation": "A candidate can be declined without inventing a label or forcing a formal forecast.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 79,
+          "end_line": 80,
+          "label": "bounded discovery"
+        }
+      ]
+    },
+    {
+      "id": "conflict",
+      "lane": "review",
+      "type": "security",
+      "icon": "failure",
+      "label": "Wait / alert",
+      "explanation": "Missing, conflicting or invalid official evidence does not become a score. The system records the issue and waits for review or the next source window.",
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 24,
+          "end_line": 26,
+          "label": "conflict and missing evidence"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "tick-discover",
+      "from": "tick",
+      "to": "discover",
+      "role": "main",
+      "variant": "emphasis"
+    },
+    {
+      "id": "discover-qualify",
+      "from": "discover",
+      "to": "qualify",
+      "role": "main"
+    },
+    {
+      "id": "qualify-research",
+      "from": "qualify",
+      "to": "research",
+      "label": "eligible",
+      "role": "main",
+      "variant": "emphasis"
+    },
+    {
+      "id": "qualify-skip",
+      "from": "qualify",
+      "to": "skip",
+      "label": "not eligible",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "id": "research-freeze",
+      "from": "research",
+      "to": "freeze",
+      "label": "structured forecast",
+      "role": "main",
+      "variant": "emphasis"
+    },
+    {
+      "id": "freeze-official",
+      "from": "freeze",
+      "to": "official-check",
+      "label": "wait for target",
+      "role": "main"
+    },
+    {
+      "id": "official-resolve",
+      "from": "official-check",
+      "to": "resolve",
+      "label": "evidence receipt",
+      "role": "main",
+      "variant": "emphasis"
+    },
+    {
+      "id": "freeze-resolve",
+      "from": "freeze",
+      "to": "resolve",
+      "label": "registered rule",
+      "role": "async",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "route": "bottom-channel"
+    },
+    {
+      "id": "resolve-score",
+      "from": "resolve",
+      "to": "score",
+      "label": "eligible result",
+      "role": "main",
+      "variant": "emphasis"
+    },
+    {
+      "id": "resolve-conflict",
+      "from": "resolve",
+      "to": "conflict",
+      "label": "missing or conflicting",
+      "role": "error",
+      "variant": "security",
+      "route": "outside-right",
+      "fromSide": "right",
+      "toSide": "right"
+    },
+    {
+      "id": "score-brief",
+      "from": "score",
+      "to": "brief",
+      "label": "report",
+      "role": "return",
+      "variant": "dashed"
+    },
+    {
+      "id": "skip-brief",
+      "from": "skip",
+      "to": "brief",
+      "label": "reason recorded",
+      "role": "return",
+      "variant": "dashed",
+      "route": "up-channel"
+    },
+    {
+      "id": "conflict-brief",
+      "from": "conflict",
+      "to": "brief",
+      "label": "alert / wait",
+      "role": "return",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "What is autonomous",
+      "items": [
+        "The host can discover and schedule eligible work on its own.",
+        "Every formal question still enters through registered rules, budget limits and a recorded lease."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "What is frozen",
+      "items": [
+        "The prediction and its evidence receipt are sealed before an applicable market quote.",
+        "Later research cannot rewrite the original commitment."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "What can stop the loop",
+      "items": [
+        "No stable verification rule, missing evidence, budget limits and source outages can produce a skip, wait or alert.",
+        "Unresolved events do not receive a score."
+      ]
+    }
+  ],
+  "layout": {
+    "mode": "auto"
+  }
+}

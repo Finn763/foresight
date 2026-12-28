@@ -28,3 +28,8 @@ docs/hermes-*.md
 pytest-of-*/
 /tmp*
 .pi/
+# Archify local verification receipts. The portable source, HTML and SVG are tracked.
+docs/diagrams/*.browser-check.json
+docs/diagrams/*.delivery.json
+docs/diagrams/*.finalize.json
+docs/diagrams/*.finalize-summary.json

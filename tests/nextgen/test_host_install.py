@@ -42,6 +42,12 @@ HOST = (
     "docs/metering-v2.md",
     "docs/models-v2.md",
     "docs/pi-v2.md",
+    "docs/diagrams/runtime-architecture.architecture.json",
+    "docs/diagrams/runtime-architecture.html",
+    "docs/diagrams/runtime-architecture.svg",
+    "docs/diagrams/forecasting-loop.workflow.json",
+    "docs/diagrams/forecasting-loop.html",
+    "docs/diagrams/forecasting-loop.svg",
 )
 
 

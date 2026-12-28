@@ -80,9 +80,19 @@ HOST_GUIDES = (
     "docs/truth-audit-v2.md",
 )
 
+DIAGRAM_FILES = (
+    "docs/diagrams/runtime-architecture.architecture.json",
+    "docs/diagrams/runtime-architecture.html",
+    "docs/diagrams/runtime-architecture.svg",
+    "docs/diagrams/forecasting-loop.workflow.json",
+    "docs/diagrams/forecasting-loop.html",
+    "docs/diagrams/forecasting-loop.svg",
+)
+
 # 只携带 Windows 宿主及其运维工具。旧任务和迁移计划任务的脚本不属于新部署。
 HOST_FILES = (
     *HOST_GUIDES,
+    *DIAGRAM_FILES,
     "scripts/resident.py",
     "scripts/supervisor.mjs",
     "scripts/service.py",

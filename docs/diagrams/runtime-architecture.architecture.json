@@ -1,0 +1,451 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Foresight private forecasting runtime",
+    "locale": "en",
+    "subtitle": "A private ledger, an independently verified forecast path, and explicit external boundaries",
+    "output": "docs/diagrams/runtime-architecture.html",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "repository": {
+      "url": "https://github.com/Finn763/foresight",
+      "provider": "github",
+      "revision": "c0125945343ee78eb1508ebcc5e9243384ca6a0b"
+    },
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": {
+          "label": "Private interface"
+        },
+        "backend": {
+          "label": "Foresight process"
+        },
+        "database": {
+          "label": "Private storage"
+        },
+        "cloud": {
+          "label": "Configured model provider"
+        },
+        "external": {
+          "label": "Official source"
+        },
+        "security": {
+          "label": "Guard or alert"
+        }
+      }
+    },
+    "viewBox": [
+      960,
+      720
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "cols": 5,
+    "cellW": 160,
+    "cellH": 88,
+    "gapX": 16,
+    "gapY": 28
+  },
+  "components": [
+    {
+      "id": "pi",
+      "type": "frontend",
+      "icon": "terminal",
+      "label": "pi / PowerShell",
+      "sublabel": "Natural-language entry",
+      "explanation": "The project wrapper exposes only the authorized read and explicitly granted business tools.",
+      "row": 0,
+      "col": 0,
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 50,
+          "end_line": 50,
+          "label": "controlled pi entry"
+        }
+      ]
+    },
+    {
+      "id": "dashboard",
+      "type": "frontend",
+      "icon": "eye",
+      "label": "Private dashboard",
+      "sublabel": "Events, health, reports",
+      "explanation": "The loopback dashboard reads the same ledger and presents event state, evidence and operational status.",
+      "row": 1,
+      "col": 0,
+      "sources": [
+        {
+          "path": "README.zh-CN.md",
+          "line": 9,
+          "end_line": 17,
+          "label": "local dashboard entry"
+        }
+      ]
+    },
+    {
+      "id": "host",
+      "type": "backend",
+      "icon": "server",
+      "label": "Resident host",
+      "sublabel": "Leases and scheduled cycles",
+      "explanation": "The host coordinates discovery, research, prediction freezes and retries while keeping failure records.",
+      "row": 0,
+      "col": 1,
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 9,
+          "end_line": 14,
+          "label": "scheduled workflow"
+        }
+      ]
+    },
+    {
+      "id": "verifier",
+      "type": "backend",
+      "icon": "security",
+      "label": "Verifier",
+      "sublabel": "Official evidence only",
+      "explanation": "Resolution is evaluated from the registered rule and official observation, independent of model confidence.",
+      "row": 1,
+      "col": 1,
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 22,
+          "end_line": 39,
+          "label": "independent resolution"
+        }
+      ]
+    },
+    {
+      "id": "watchdog",
+      "type": "security",
+      "icon": "bell",
+      "label": "Watchdog",
+      "sublabel": "Health and alert receipts",
+      "explanation": "A separate inspection path records heartbeats, timeouts, retries, budget state and alerts.",
+      "row": 2,
+      "col": 1,
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 51,
+          "end_line": 53,
+          "label": "independent inspection"
+        }
+      ]
+    },
+    {
+      "id": "ledger",
+      "type": "database",
+      "icon": "database",
+      "label": "PostgreSQL ledger",
+      "sublabel": "Rules, freezes, evidence, scores",
+      "explanation": "The private ledger is the authoritative write path for leases, budgets, frozen predictions, evidence and results.",
+      "row": 0,
+      "col": 2,
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 46,
+          "end_line": 53,
+          "label": "ledger boundary"
+        }
+      ]
+    },
+    {
+      "id": "snapshot",
+      "type": "database",
+      "icon": "download",
+      "label": "DuckDB / Parquet",
+      "sublabel": "Auditable read snapshots",
+      "explanation": "Long-running analysis and export are separated from online writes through independent snapshots.",
+      "row": 1,
+      "col": 2,
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 48,
+          "end_line": 49,
+          "label": "offline analysis"
+        }
+      ]
+    },
+    {
+      "id": "adapter",
+      "type": "backend",
+      "icon": "bot",
+      "label": "Model adapter",
+      "sublabel": "Structured calls and policy",
+      "explanation": "The adapter selects the configured provider and keeps model calls inside the project wrapper and budget controls.",
+      "row": 0,
+      "col": 3,
+      "sources": [
+        {
+          "path": "scripts/pi_agent.py",
+          "line": 117,
+          "end_line": 173,
+          "label": "provider profile"
+        }
+      ]
+    },
+    {
+      "id": "deepseek",
+      "type": "cloud",
+      "icon": "cloud",
+      "label": "DeepSeek Flash",
+      "sublabel": "Configured external provider",
+      "explanation": "When the private configuration selects DeepSeek, the adapter uses the configured flash model through an environment-backed key.",
+      "row": 1,
+      "col": 4,
+      "sources": [
+        {
+          "path": "scripts/pi_agent.py",
+          "line": 124,
+          "end_line": 154,
+          "label": "DeepSeek profile"
+        }
+      ]
+    },
+    {
+      "id": "sources",
+      "type": "external",
+      "icon": "globe",
+      "label": "Official sources",
+      "sublabel": "Calendars, APIs, filings",
+      "explanation": "Source access produces versioned evidence and may degrade when an upstream official endpoint is unavailable.",
+      "row": 2,
+      "col": 4,
+      "sources": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 15,
+          "end_line": 16,
+          "label": "official evidence"
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Private Foresight runtime",
+      "wraps": [
+        "pi",
+        "dashboard",
+        "host",
+        "verifier",
+        "watchdog",
+        "ledger",
+        "snapshot",
+        "adapter"
+      ]
+    },
+    {
+      "kind": "security-group",
+      "label": "External boundary",
+      "wraps": [
+        "deepseek",
+        "sources"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "pi-host",
+      "from": "pi",
+      "to": "host",
+      "label": "authorized",
+      "variant": "emphasis",
+      "citations": [
+        {
+          "path": "README.md",
+          "line": 8,
+          "end_line": 17,
+          "label": "wrapper entry"
+        }
+      ]
+    },
+    {
+      "id": "dashboard-ledger",
+      "from": "ledger",
+      "to": "dashboard",
+      "label": "views",
+      "variant": "dashed",
+      "citations": [
+        {
+          "path": "README.zh-CN.md",
+          "line": 9,
+          "end_line": 17,
+          "label": "dashboard"
+        }
+      ]
+    },
+    {
+      "id": "host-ledger",
+      "from": "host",
+      "to": "ledger",
+      "label": "freeze",
+      "variant": "emphasis",
+      "citations": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 37,
+          "end_line": 38,
+          "label": "freeze transaction"
+        }
+      ]
+    },
+    {
+      "id": "host-adapter",
+      "from": "host",
+      "to": "adapter",
+      "label": "call",
+      "citations": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 14,
+          "end_line": 18,
+          "label": "research path"
+        }
+      ]
+    },
+    {
+      "id": "adapter-deepseek",
+      "from": "adapter",
+      "to": "deepseek",
+      "label": "API",
+      "variant": "security",
+      "citations": [
+        {
+          "path": "scripts/pi_agent.py",
+          "line": 129,
+          "end_line": 173,
+          "label": "external provider"
+        }
+      ]
+    },
+    {
+      "id": "host-sources",
+      "from": "host",
+      "to": "sources",
+      "label": "fetch",
+      "variant": "dashed",
+      "citations": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 15,
+          "end_line": 18,
+          "label": "evidence path"
+        }
+      ]
+    },
+    {
+      "id": "verifier-sources",
+      "from": "verifier",
+      "to": "sources",
+      "label": "official check",
+      "variant": "security",
+      "citations": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 22,
+          "end_line": 26,
+          "label": "verification"
+        }
+      ]
+    },
+    {
+      "id": "verifier-ledger",
+      "from": "verifier",
+      "to": "ledger",
+      "label": "result",
+      "variant": "emphasis",
+      "citations": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 39,
+          "end_line": 39,
+          "label": "independent result"
+        }
+      ]
+    },
+    {
+      "id": "ledger-snapshot",
+      "from": "ledger",
+      "to": "snapshot",
+      "label": "backup",
+      "variant": "dashed",
+      "citations": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 48,
+          "end_line": 53,
+          "label": "separated analysis"
+        }
+      ]
+    },
+    {
+      "id": "watchdog-host",
+      "from": "watchdog",
+      "to": "host",
+      "label": "heartbeat",
+      "variant": "security",
+      "citations": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 51,
+          "end_line": 53,
+          "label": "watchdog"
+        }
+      ]
+    },
+    {
+      "id": "watchdog-ledger",
+      "from": "watchdog",
+      "to": "ledger",
+      "label": "alerts",
+      "variant": "dashed",
+      "citations": [
+        {
+          "path": "docs/architecture-v2.md",
+          "line": 75,
+          "end_line": 75,
+          "label": "operations record"
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Private by construction",
+      "items": [
+        "The ledger, evidence snapshots and dashboard stay on the configured private host.",
+        "The wrapper exposes controlled business tools instead of shell, scoring or truth-editing access."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "External calls are visible",
+      "items": [
+        "Model and official-source requests have their own failure, timeout and usage records.",
+        "An upstream source outage keeps the system observable and can leave health degraded."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Single-host boundary",
+      "items": [
+        "This design is for one private owner and does not claim multi-site disaster recovery.",
+        "Independent backups and a separate monitor remain operational requirements."
+      ]
+    }
+  ]
+}

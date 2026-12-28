@@ -1,54 +1,102 @@
-# Foresight
+<p align="center">
+  <h1 align="center">Foresight</h1>
+</p>
 
-[English](README.md) · 中文
+<p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-Foresight 在本机或私有服务器持续追踪可核验的事件。pi 负责自然语言交互，研究 Agent 选题、读资料、查反例和提出假设。领域模型计算概率。独立核验模块只接受符合冻结规则的官方证据。每次预测都可以追溯到实际输入。
+Foresight 是一个私有预测 Agent，面向能够在之后独立核验的事件。系统自主发现候选问题，读取获准资料，记录竞争假设，冻结概率预测，再由独立的官方证据核验器判定结果。
 
-**先看证据和样本量。** 前瞻评测从实际签发开始。历史回放、旧协议和演练各自隔离。未达到检验条件时，系统不会宣布领先，也不会把失败总结直接变成正式策略。
+预测是一项带有信息时点的承诺。账本会把判断规则、证据回执、模型调用、预测、修订、拒答、核验和分数放在同一条可追溯链路中。历史回放、旧档审查和策略实验都与前瞻评测分开。
 
-## 在已配置的 Windows 工作区使用
+<p align="center">
+  <a href="docs/diagrams/runtime-architecture.html">
+    <img src="docs/diagrams/runtime-architecture.svg" alt="Foresight 私有运行架构图" />
+  </a>
+</p>
 
-在项目根打开 PowerShell，或双击 `open_foresight.bat` 和 `open_dashboard.bat`。看板只监听本机，启动器会查找已经确认的端口。
+<p align="center"><a href="docs/diagrams/runtime-architecture.html">打开运行架构图</a> · <a href="docs/diagrams/forecasting-loop.html">打开预测闭环图</a></p>
 
-```powershell
-.\foresight.ps1
-.\foresight.ps1 -p '最近有什么值得关注的事件？' --json
-.\foresight.ps1 -p '美国失业率的判断依据是什么？'
-.\foresight.ps1 -p '如果美国失业率这道题的关键假设有八成概率成立，会怎样？'
-.\foresight.ps1 -p '和同期市场相比有优势吗？'
-.\open_dashboard.bat
-```
+[![Release](https://img.shields.io/github/v/release/Finn763/foresight?display_name=tag&style=flat-square)](https://github.com/Finn763/foresight/releases) [![许可证](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE) [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 
-输入 `/quit` 退出。查询和情景试算不改历史。终端只允许通过 Foresight 工具读数据或发起明确授权的业务动作。实际建题和复查在交互时逐次确认。单次写入使用 `--allow predict`、`--allow discover` 或 `--allow research`。旧版全局 npm 入口不负责加载本机隔离配置。
+## 选择运行方式
 
-常在线主机和个人电脑可以分开使用。通过已有的 SSH 私有隧道，核对主机账本标识后，用 `--reader PORT/ID` [从个人电脑只读查询](docs/pi-install-v2.md#从个人电脑读取常在线主机)。对话模型留在个人电脑，外部账本会话禁止写入。断线不会静默切换到本地空库。
+### 已配置的工作区 · 使用 DeepSeek 驱动交互
 
-## 从完整源码安装
-
-个人终端需要 64 位 Python 3.12 或 3.13、uv、Node.js 22.19 以上和 npm。在全新目录构建项目内的 pi，并选择已下载的模型包或按需下载。终端对话只连接经认证的本机模型。没有本机模型时，Python 引擎仍可做统计分析。
-
-```powershell
-python -I -X utf8 scripts/setup_pi.py --install 'D:\应用\Foresight' --download-model
-python -I -X utf8 scripts/setup_pi.py --check 'D:\应用\Foresight'
-& 'D:\应用\Foresight\foresight.ps1'
-```
-
-上例会下载约 2.8 GB 的本地推理文件。独立终端安装使用空 SQLite 账本。安装 Windows 常驻宿主时，在安装命令中加 `--with-host`，安装后先初始化专用 PostgreSQL 再启动业务。完全离线安装、双实例隔离与首次启动见[终端安装](docs/pi-install-v2.md)和[部署手册](docs/operations-guide.md)。新安装不会自动接管已有在线库。
-
-### 仅运行引擎
+在项目根打开 PowerShell。
 
 ```powershell
 uv sync --frozen
-$lab = '.\.venv\Scripts\foresight-lab.exe'
-& $lab --home 'data/example' init
-& $lab --home 'data/example' check
-& $lab --home 'data/example' report --cohort benchmark --horizon 7d
-& $lab demo
+Copy-Item .env.example .env
+notepad .env
+.\foresight.ps1
 ```
 
-`--home` 选择独立目录，忽略外部注入的 PostgreSQL 地址。使用现有 PostgreSQL 配置时省略该参数。新库没有成绩，`demo` 只演练实验决策，不往账本写任何样本。真实采集需要联网及相应的官方数据访问条件。FRED/ALFRED 需要已有的 `FRED_API_KEY`。
+在私有 `.env` 中填写 `DEEPSEEK_API_KEY`。示例配置已经选择 `deepseek` 和 `deepseek-flash`，启用受控搜索路径，日预算和月预算默认分别为 2 元和 20 元。项目包装器会创建临时 pi 配置，并通过进程环境传递密钥。密钥只保留在本机。
 
-## 查询、验证与恢复
+需要看板时，在另一个终端启动。
+
+```powershell
+.\open_dashboard.bat
+```
+
+试着发起只读问题。
+
+```powershell
+.\foresight.ps1 -p '最近有什么值得关注的事件？' --json
+.\foresight.ps1 -p '美国失业率的判断依据是什么？'
+.\foresight.ps1 -p '和同期市场相比有优势吗？'
+```
+
+在交互终端中输入 `/quit` 退出。只读查询和情景试算不会改写账本。写入需要终端确认，或通过 `--allow predict`、`--allow discover`、`--allow research` 进行单次授权。
+
+### 本地 Qwen 模式 · 离线交互
+
+仓库仍支持经过认证的本地 Qwen 运行时，用于离线工作和隔离安装。本地模型不会调用 DeepSeek。当前私有宿主可以选择 DeepSeek 作为交互驱动，同时保留 Qwen 文件以便显式切换到本地或离线模式。
+
+```powershell
+python -I -X utf8 scripts/setup_pi.py --install 'D:\Apps\Foresight' --download-model
+python -I -X utf8 scripts/setup_pi.py --check 'D:\Apps\Foresight'
+& 'D:\Apps\Foresight\foresight.ps1'
+```
+
+安装器会创建独立工作区和空 SQLite 账本，不会导入在线库，也不会自动启动服务。模型和 CPU 运行时文件约占 2.8 GB，还需要为数据库和日志预留空间。
+
+### Windows 常驻宿主
+
+需要长期运行的私有宿主时，在安装命令中加入 `--with-host`，按照[安装手册](docs/pi-install-v2.md)完成专用 PostgreSQL 初始化，再启动常驻进程。[操作手册](docs/operations-guide.md)记录定时循环、预算检查、告警、备份和恢复流程。
+
+## 自主运行是怎样完成的
+
+Foresight 可以在没有人工逐题选择的情况下运行下面的闭环。
+
+<p align="center">
+  <a href="docs/diagrams/forecasting-loop.html">
+    <img src="docs/diagrams/forecasting-loop.svg" alt="Foresight 自主预测闭环" />
+  </a>
+</p>
+
+1. 常驻宿主领取一项有租约的任务，查找候选事件。
+2. 发现模块检查主体、核验规则、时间、来源和预算。条件不足时记录原因并跳过。
+3. 研究 Agent 读取获准材料，使用配置的 DeepSeek 模型或本地配置，检查反例并记录竞争假设。
+4. 数据库事务在适用的市场报价读取之前，冻结登记规则、预测、输入清单和模型回执。
+5. 独立核验器读取符合条件的官方观测，按冻结规则计算结果。
+6. 具备资格的已决问题进入评分、比较和日报。证据缺失或冲突时保持未决，并进入等待或告警状态。
+
+自主性有明确边界。Agent 可以在登记的适配器、预算、时间规则和工具权限内发现、研究、预测、核验和报告。它没有 shell、改真值、改分数或无限制外部操作权限。
+
+## 模型和数据边界
+
+| 边界 | 作用 | 不可用时的行为 |
+|---|---|---|
+| DeepSeek `deepseek-flash` | 通过项目包装器驱动配置好的交互和研究调用 | 请求安全失败，记录故障并遵守预算锁 |
+| 本地 Qwen 运行时 | 提供认证的离线或本地推理配置 | Foresight 报告本地运行时故障，不静默切换供应商 |
+| 官方来源 | 提供日历、API、申报文件和核验资料 | 相关题目等待，健康状态可能变为 `degraded` |
+| PostgreSQL 账本 | 保存租约、规则、证据、冻结、核验、分数、告警和费用 | 受影响的写入路径停止，不向空库继续签发 |
+| DuckDB / Parquet 快照 | 把长时间分析和导出与在线写入分开 | 分析功能暂停，在线账本保持独立 |
+
+看板监听配置好的私有回环地址。项目面向单一私有所有者运行，没有跨机房灾备或多租户隔离承诺。
+
+## 查询、验证和恢复命令
 
 ```powershell
 $lab = '.\.venv\Scripts\foresight-lab.exe'
@@ -64,30 +112,27 @@ $lab = '.\.venv\Scripts\foresight-lab.exe'
 & $lab maintenance
 & $lab challengers
 & $lab reviews
-& $lab report --cohort benchmark --horizon first
-& $lab report --cohort benchmark --horizon 7d --reference market
 & $lab backup
 & $lab export
+```
+
+健康检查降级时返回非零退出码，并指出受影响的来源或服务。恢复演练会把经过校验的备份恢复到独立目标，并检查费用锁。
+
+```powershell
 .venv/Scripts/python.exe -I -X utf8 scripts/verify_recovery.py
 ```
 
-健康检查在降级时返回非零码并提供原因。数据库和证据校验使用 `check`。备份包在本地重建校验后才发布。恢复必须写入独立空目录，所有恢复目标在费用对账前暂停付费请求。历史回放只对当前能验证的公开资料作描述性比较。
+不要提交 `.env`、私有运行时目录、备份、在线账本、模型文件或生产日志。
 
-用 `checkpoints` 查看未决题是否已按时签发，`connections` 查看关联依据，`triage` 查看最需要人工核对的问题。未决题没有成绩。已过的提前量不补发。
+## 工程和评测文档
 
-用 `feasibility` 查看真实的七天配对数、提前观测风险和不同改善幅度所需的事件数。用 `legacy-review` 查看旧档核查进度。用 `maintenance` 查询本月自报的人工时间，未填报时显示未知。详见[所有者操作](docs/operations-guide.md#旧档核查进度和每月人工时间)。
-
-| 想了解什么 | 文档 |
-|---|---|
-| 当前部署、验收和已知限制 | [交付报告](docs/delivery-v2.md) |
-| 事件、证据和代码边界 | [系统架构](docs/architecture-v2.md) |
-| 值守、费用、故障与回退 | [操作手册](docs/operations-guide.md) · [恢复](docs/recovery-v2.md) · [计费](docs/metering-v2.md) |
-| 模型、题源与时间口径 | [方法](docs/models-v2.md) · [发现](docs/radar-v2.md) · [核验](docs/resolution-v2.md) · [假设](docs/hypotheses-v2.md) |
-| 供应与交期 | [铁路货运时效](docs/rail-v2.md) · [原油到货](docs/transport-v2.md) · [天然气区域假设](docs/energy-conditions-v2.md) |
-| 统计检验和策略进化 | [评测协议](docs/science-v2.md) · [七天样本与时钟](docs/feasibility-v2.md) · [独立审查](docs/science-review.md) |
-| 可核查的提前量 | [未来周软件交付观察](docs/delivery-model-v2.md) · [计分时钟](docs/metric-clocks-v2.md) |
-| 历史资料和前瞻数据的区别 | [旧库审计](docs/legacy-v2.md) · [沿用跟踪](docs/carry-v2.md) · [主回放](docs/replay-v2.md) · [补充回放](docs/additional-replay-v2.md) · [ForecastBench](docs/forecastbench-v2.md) |
-| 平台和安装 | [Windows](docs/runtime-v2.md) · [Linux 私有部署](docs/linux-v2.md) · [pi 交互](docs/pi-v2.md) |
+- [交付报告](docs/delivery-v2.md)记录当前部署、验收和仍需时间验证的边界。
+- [系统架构](docs/architecture-v2.md)说明账本、证据和权限边界。
+- [Windows 运行时](docs/runtime-v2.md)、[私有 Linux 宿主](docs/linux-v2.md)和[恢复](docs/recovery-v2.md)说明部署运维。
+- [模型](docs/models-v2.md)、[事件发现](docs/radar-v2.md)、[假设](docs/hypotheses-v2.md)和[核验](docs/resolution-v2.md)说明研究链路。
+- [评测协议](docs/science-v2.md)、[可行性](docs/feasibility-v2.md)、[独立审查](docs/science-review.md)和[旧档审计](docs/legacy-v2.md)定义哪些证据可以计入评测。
+- [滚动回放](docs/replay-v2.md)、[补充回放](docs/additional-replay-v2.md)和 [ForecastBench](docs/forecastbench-v2.md)在满足前瞻条件前只用于描述或诊断。
+- [运行架构源文件](docs/diagrams/runtime-architecture.architecture.json)和[预测闭环源文件](docs/diagrams/forecasting-loop.workflow.json)是经过 Archify 校验的输入。生成的独立 HTML 和 SVG 与源文件放在同一目录。
 
 ## 开发验证
 
@@ -98,4 +143,6 @@ node shell/pi/node_modules/typescript/bin/tsc -p .foresight/extensions/tsconfig.
 node scripts/test_xss_helpers.js
 ```
 
-测试数据和模型伪响应只验证软件行为。集成测试需要已构建的 pi。不要将真实账本、备份、用户名、密钥或私有网络地址提交到仓库。源代码使用 MIT 许可证，pi 的上游声明保留于 [shell/pi/LICENSE](shell/pi/LICENSE)。官方档案、模型和第三方程序遵守各自的许可。
+测试覆盖软件契约和模拟场景。集成测试需要已经构建的本地 pi fork。历史回放和条件示例在登记的样本量与时间条件满足前，不能证明前瞻预测优势。
+
+项目使用 MIT 许可证。pi 的上游声明保留于 [shell/pi/LICENSE](shell/pi/LICENSE)。模型、第三方二进制和来源数据遵循各自的许可。

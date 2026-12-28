@@ -1,38 +1,44 @@
-"""python scripts/daily.py [--db path]
-每日编排：① 未到期且无预测的题 → 跑管线补预测（跳过失败题）
-② 到期未揭晓 → 生成 data/resolutions.template.csv 提示人工填（自动可揭晓的 A 类除外）
-③ 写 data/latest_scoreboard.json 并打印分桶战绩。
-
-并发纪律：与 evolve.py 共用 data/evolve.lock（daily 09:00 是双轨主入口；evolve 09:05
-拿到锁失败会优雅跳过，防止两个进程同时写 DuckDB——Windows 上第二个写连接直接
-IOException 崩溃）。"""
+"""旧预测入口。daily 与 evolve predict 复用同一轮次、文件锁和记账逻辑。"""
 
 import argparse
-import csv
 import json
 import os
+import re
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(line_buffering=True)
 from predictor.config import Settings
 from predictor.data.gdelt_source import GDELTSource
 from predictor.data.newsapi_source import NewsAPISource
 from predictor.data.storage import Storage
-from predictor.llm.client import LLMClient, dump_daily_usage
-from predictor.ops.lock import acquire_lock
-from predictor.ops.manual import manual_candidates
+from predictor.ops.legacy import (
+    data_dir,
+    db_time,
+    due_prediction_ids,
+    run_legacy,
+    utc_time,
+    write_manual,
+    write_scoreboard,
+)
+from predictor.ops.legacy import (
+    within_update_window as _within_update_window,
+)
+from predictor.ops.lock import acquire_lock as acquire_lock
+from predictor.ops.manual import manual_candidates as manual_candidates
 from predictor.resolution.spec import validate_resolution_spec
 from predictor.selection.families import generate_families
 from predictor.websearch_predictor import predict_with_websearch
 
+__all__ = ["_within_update_window", "acquire_lock", "manual_candidates", "predict_round"]
+
 
 def _build_sources() -> list:
     """构造数据源列表。FORESIGHT_DISABLE_SOURCES=gdelt,newsapi 可禁用。"""
-    disabled = {s.strip() for s in os.getenv("FORESIGHT_DISABLE_SOURCES", "").split(",") if s.strip()}
+    disabled = {
+        s.strip() for s in os.getenv("FORESIGHT_DISABLE_SOURCES", "").split(",") if s.strip()
+    }
     sources = []
     if "gdelt" not in disabled:
         sources.append(GDELTSource())
@@ -40,29 +46,51 @@ def _build_sources() -> list:
         sources.append(NewsAPISource())
     try:
         from predictor.data.crawler_source import CrawlerSource
+
         if "crawler" not in disabled:
             sources.append(CrawlerSource())
     except ImportError:
-        print("warning: CrawlerSource 未就绪（crawler_source.py 缺失），降级为 [GDELTSource, NewsAPISource]")
+        print(
+            "warning: CrawlerSource 未就绪（crawler_source.py 缺失），降级为 [GDELTSource, NewsAPISource]"
+        )
     return sources
+
 
 def _log_event(st, event_type: str, detail: str) -> None:
     try:
         st.log_evolution(event_type, detail)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"事件 {event_type} 记录失败（{type(exc).__name__}）", file=sys.stderr)
 
-def _within_update_window(now: datetime, last: datetime) -> bool:
-    return (now - last) < timedelta(hours=168)
 
-def _ensure_question_families(st: Storage, now: datetime) -> list[int]:
-    """按题族生成器补题（四时间档 × 配额纪律 × 难度分档，T5）。
-    返回新增题 id 列表——调用方需"出题即预测"。
-    """
-    added_ids: list[int] = []
-    for spec in generate_families(st, now):
+_CANONICAL_TITLE = "未来7天内标普500会创新高吗"
+
+
+def _build_base_rates(now: datetime | None = None) -> dict:
+    try:
+        from predictor.stats.baselines import compute_baseline
+        from predictor.stats.historical import fetch_series_map
+
+        stamp = db_time(now) if now else None
+        rates = compute_baseline(_CANONICAL_TITLE, fetch_series_map(now=stamp), now=stamp)
+        if rates and rates.get("base_rate") is not None:
+            return {"标普": rates["base_rate"]}
+    except Exception as exc:
+        print(f"无法计算题族基准率（{type(exc).__name__}）", file=sys.stderr)
+    return {}
+
+
+def _ensure_question_families(
+    st: Storage,
+    now: datetime,
+    *,
+    base_rates: dict | None = None,
+) -> list[int]:
+    """按题族配额补题，返回本轮需立即预测的新题。"""
+    added_ids = []
+    for spec in generate_families(st, db_time(now), base_rates=base_rates):
         if validate_resolution_spec(spec.resolution_spec):
-            print(f"  跳过(非法spec): {spec.title}")
+            print(f"跳过非法判定规则 {spec.title}")
             continue
         qid = st.add_question(
             spec.title,
@@ -72,99 +100,82 @@ def _ensure_question_families(st: Storage, now: datetime) -> list[int]:
             resolution_spec=spec.resolution_spec,
         )
         added_ids.append(qid)
-        _log_event(st, "question_added", json.dumps({"qid": qid, "title": spec.title, "closes": spec.closes_at.isoformat()}, ensure_ascii=False))
-        print(f"  [题族] #{qid} {spec.title}（closes {spec.closes_at.date()}）")
+        _log_event(
+            st,
+            "question_added",
+            json.dumps(
+                {"qid": qid, "title": spec.title, "closes": utc_time(spec.closes_at).isoformat()},
+                ensure_ascii=False,
+            ),
+        )
     return added_ids
 
+
 def _predict_safely(qid: int, st: Storage, client, *args, label: str = ""):
-    """每题预测兜底：任何异常记 evolution_log 后 skip 单题，不击垮整轮。ponytail: sources param trimmed, compat shim keeps legacy calls."""
-    # 兼容旧签名 _predict_safely(qid,st,client,sources,now) 与新签名 (qid,st,client,now)
-    now = None
-    if len(args) == 1 and isinstance(args[0], datetime):
-        now = args[0]
-    elif len(args) == 2:
-        # 旧：sources, now
-        now = args[1]
-    elif len(args) == 1:
-        now = args[0]
-    else:
-        raise TypeError("_predict_safely args mismatch")
+    """兼容 (now) 和 (sources, now)。单题失败不打断整轮。"""
+    if len(args) not in (1, 2) or not isinstance(args[-1], datetime):
+        raise TypeError("预测参数需要时间，旧签名可在时间前传入 sources")
     try:
-        pred = predict_with_websearch(qid, st, client, now)
+        pred = predict_with_websearch(qid, st, client, db_time(args[-1]))
         if pred is not None:
-            _log_event(st, "prediction_added", json.dumps({"qid": qid, "prob": round(pred.probability, 4)}))
+            _log_event(
+                st, "prediction_added", json.dumps({"qid": qid, "prob": round(pred.probability, 4)})
+            )
         return pred
-    except Exception as e:
-        _log_event(st, "prediction_skipped", json.dumps({"qid": qid, "detail": f"pipeline exception: {e}"}, ensure_ascii=False))
-        print(f"  跳过(异常): #{qid}{label}: {type(e).__name__}: {e}")
+    except Exception as exc:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        reason = type(exc).__name__ + (f" HTTP {code}" if isinstance(code, int) else "")
+        if code is None and re.search(
+            r"\b(?:401|403)\b|unauthori[sz]ed|authentication|api[_ ]key", str(exc), re.I
+        ):
+            reason += " auth"
+        _log_event(st, "prediction_skipped", json.dumps({"qid": qid, "detail": reason}))
+        print(f"跳过 #{qid}{label}（{reason}）")
         return None
 
-def _run(args, settings: Settings) -> None:
-    print(f"daily started pid={os.getpid()}", flush=True)
-    st = Storage(args.db)
-    st.create_schema()
-    _log_event(st, "round_started", json.dumps({"round": "daily_predict"}))
-    client = LLMClient(**settings.llm_client_kwargs)
-    now = datetime.now()
 
-    predicted, skipped = 0, 0
-    for q in st.list_unresolved():
-        if q.closes_at <= now:
-            continue
-        last = st.last_prediction_at(q.id)
-        if last is not None and _within_update_window(now, last):
-            continue
-        if _predict_safely(q.id, st, client, now) is not None:
-            predicted += 1
-        else:
-            skipped += 1
-
-    due = st.list_open_questions(by=now)
-    manual = manual_candidates(st, now)
-    manual_ids = {q.id for q in manual}
-    auto_due = [q for q in due if q.id not in manual_ids]
-    Path("data").mkdir(exist_ok=True)
-    tmpl = Path("data/resolutions.template.csv")
-    with tmpl.open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["id", "outcome", "source"])
-        for q in manual:
-            w.writerow([q.id, "", "官方来源待填"])
+def predict_round(st, *, now: datetime, client, sources, base_rates: dict | None = None) -> dict:
+    """旧 API 保留 sources。主预测器已内置检索，不再在入口初始化无用的数据源。"""
+    stats = {"predicted": 0, "skipped": 0, "families_added": 0, "families_skipped": 0}
+    for qid in due_prediction_ids(st, now):
+        pred = _predict_safely(qid, st, client, now)
+        stats["predicted" if pred is not None else "skipped"] += 1
+    if base_rates is None:
+        base_rates = _build_base_rates(now)
+    added = _ensure_question_families(st, now, base_rates=base_rates)
+    stats["families_added"] = len(added)
+    if client is not None:
+        for qid in added:
+            pred = _predict_safely(qid, st, client, now, label="（题族新题）")
+            # 旧 predict_round 的 skipped 只统计存量题。新增题的失败单列，汇总时合并。
+            stats["predicted" if pred is not None else "families_skipped"] += 1
+    directory = data_dir(st)
+    manual = write_manual(st, now, directory)
     if manual:
-        print(f"需人工揭晓 {len(manual)} 题 → 查官方结果后编辑 data/resolutions.csv 再跑 resolve.py")
-        for q in manual:
-            print(f"  #{q.id} {q.title} (closes {q.closes_at.date()})")
-        print("  注：B 类题由 LLM 自动判定中（宽限 3 天），无需人工填表；超宽限仍未揭晓才需人工")
-    if auto_due:
-        print(f"自动揭晓待定 {len(auto_due)} 题（16:30 evolve resolve 自动处理，勿人工填表）:")
-        for q in auto_due:
-            print(f"  #{q.id} {q.title} (closes {q.closes_at.date()})")
+        print(f"需人工检查 {len(manual)} 题，见 {directory / 'resolutions.template.csv'}")
+    write_scoreboard(st, now, directory, skipped=stats["skipped"] + stats["families_skipped"])
+    return stats
 
-    added_ids = _ensure_question_families(st, now)
-    for qid in added_ids:
-        if _predict_safely(qid, st, client, now, label="（题族新题）") is not None:
-            predicted += 1
-        else:
-            skipped += 1
 
-    buckets = st.brier_by_horizon_bucket()
-    Path("data").mkdir(exist_ok=True)
-    Path("data/latest_scoreboard.json").write_text(json.dumps({"date": now.date().isoformat(), "buckets": buckets, "predicted_today": predicted, "skipped": skipped}, indent=2, ensure_ascii=False))
-    print(f"今日新增预测 {predicted}，跳过 {skipped}")
-    for b in buckets:
-        flag = " (样本不足)" if b["unreliable"] else ""
-        print(f"  {b['bucket']}: n={b['n']} Brier={b['brier_mean']:.4f}{flag}")
-    _log_event(st, "round_completed", json.dumps({"round": "daily_predict", "stats": {"predicted": predicted, "skipped": skipped, "families_added": len(added_ids)}}))
-    dump_daily_usage(Path("data") / "daily.log")
-    print("daily completed", flush=True)
+def _run(args, settings: Settings) -> int:
+    return run_legacy(
+        args.db,
+        settings,
+        caller="daily",
+        predict=predict_round,
+        lock_wait=getattr(args, "lock_wait", 0),
+    )
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--db", default=Settings().db_path)
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--db")
+    ap.add_argument("--lock-wait", type=float, default=0, help="等锁上限秒数")
     args = ap.parse_args()
     settings = Settings()
-    with acquire_lock(Path("data/evolve.lock"), caller="daily"):
-        _run(args, settings)
+    args.db = args.db or settings.db_path
+    return _run(args, settings)
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

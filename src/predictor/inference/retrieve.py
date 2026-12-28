@@ -38,6 +38,8 @@ def retrieve_and_store(
             except Exception:
                 fetched = []  # 源不可用：跳过不致命
             for d in fetched:
+                if not isinstance(d.content,str) or not d.content.strip():
+                    continue
                 # 防泄漏铁律：只保留预测时点之前发布的文档
                 if d.published_at is None:
                     continue  # 时间戳缺失无法证明揭晓前可得 → 拒绝

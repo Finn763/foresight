@@ -11,20 +11,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from predictor.config import Settings
 from predictor.data.storage import Storage
-from predictor.llm.client import LLMClient
+from predictor.llm.client import LLMClient, require_legacy_network
 from predictor.resolution.llm_resolver import LLMResolver
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--qid", type=int, required=True)
-    ap.add_argument("--db", default=Settings().db_path)
+    ap.add_argument("--db")
     args = ap.parse_args()
-    st = Storage(args.db, read_only=True)
+    require_legacy_network()
+    settings = Settings()
+    st = Storage(args.db or settings.db_path, read_only=True)
     q = st.get_question(args.qid)
     spec = st.question_resolution(args.qid) or {"class": "B"}
     now = datetime.now()
-    client = LLMClient(**Settings().llm_client_kwargs)
+    client = LLMClient(**settings.llm_client_kwargs)
     verdict = LLMResolver(client, storage=None).resolve(q, spec, now)
     print(
         json.dumps(

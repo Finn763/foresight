@@ -6,8 +6,10 @@
 DuckDB 在 Windows 上排他文件访问，任何常驻连接都会阻塞每日 evolve 写轮。
 """
 
+import hashlib
+import json
 from collections import deque
-from datetime import datetime
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -44,20 +46,43 @@ def _parse_usage_lines(lines) -> list[dict]:
 
 
 def _latest_unack_alert(alerts_dir: Path) -> dict | None:
-    """最新未确认告警（评审 §3.5 告警消费）：文件名时间序取最后一条，跳过 .ack.md。
-    解析标题/检出时间/告警要点；error 类文件（无「## 告警」小节）取检出时间后的
-    首段描述作要点。任何读取失败返回 None（横幅缺席，不影响页面本身）。
-    """
+    """旧档按文件名排序。同日巡检可能合并多次检出，另按回执内的 UTC 时间取最新。"""
     try:
         files = [p for p in sorted(alerts_dir.glob("alert-*.md")) if not p.stem.endswith(".ack")]
     except OSError:
         return None
     if not files:
         return None
-    f = files[-1]
+    last = files[-1]
+    if "-watchdog-" not in last.name:
+        return _read_alert(last)
+    day = last.name[6:14]
+    latest, newest = None, None
+    for path in reversed(files):
+        if path.name[6:14] != day:
+            break
+        row = _read_alert(path)
+        if row is None:
+            continue
+        if latest is None:
+            latest = row
+        try:
+            when = datetime.fromisoformat(row["detected"])
+            if when.tzinfo is None or when.astimezone(UTC).strftime("%Y%m%d") != day:
+                continue
+            if newest is None or when > newest:
+                newest, latest = when, row
+        except (ValueError, OverflowError):
+            continue
+    return latest
+
+
+def _read_alert(f: Path) -> dict | None:
     try:
+        if f.is_symlink() or not f.is_file():
+            return None
         lines = f.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     title = next((ln[2:].strip() for ln in lines if ln.startswith("# ")), f.name)
     detected = next(
@@ -86,6 +111,12 @@ def _latest_unack_alert(alerts_dir: Path) -> dict | None:
     return {"file": f.name, "title": title, "detected": detected, "items": items}
 
 
+def _alert_ticket(alert: dict) -> str:
+    # Repeated checks of the same condition only advance its timestamp.
+    parts = [alert[k] for k in ("file", "title", "items")]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
 def _render_alert_banner(alert: dict) -> str:
     """告警横幅 HTML（深色主题 + form POST 确认）。
     CSP（index.html script-src 'self'）禁 inline JS——确认按钮用原生 form POST
@@ -101,9 +132,17 @@ def _render_alert_banner(alert: dict) -> str:
         f"⚠ {escape(alert['title'])}"
         f'<span class="alert-time">{escape(alert["detected"])}</span></div>'
         f'<ul class="alert-list">{items}</ul></div>'
-        f'<form method="post" action="/api/ops/alerts/ack">'
+        f'<form method="post" action="/api/ops/alerts/ack?seen={_alert_ticket(alert)}">'
         f'<button type="submit" title="确认已处理">确认</button></form></div>'
     )
+
+
+def serve_private(app:FastAPI,port:int)->None:
+    """Named-port desktop server. Public and non-loopback modes are not accepted here."""
+    import uvicorn
+    if app.state.mode!="internal" or type(port) is not int or not 1024<=port<=65535:
+        raise ValueError("invalid private server configuration")
+    uvicorn.run(app,host="127.0.0.1",port=port,access_log=False,log_level="warning")
 
 
 def create_app(mode: str = "internal") -> FastAPI:
@@ -134,39 +173,146 @@ def create_app(mode: str = "internal") -> FastAPI:
 
     @app.get("/api/health")
     def health():
+        if mode=="internal":
+            from predictor.nextgen.common import Config, dashboard_instance
+            config=app.state.next_config
+            if config is not None:
+                home=config.home
+            elif str(app.state.db_path).replace(chr(92),"/")=="data/foresight.db":
+                home=Config().home
+            else:
+                home=Path(app.state.db_path).parent/"nextgen"
+            headers={"X-Foresight":"private-v2","X-Foresight-Instance":dashboard_instance(home)}
+        if mode=="internal" and (app.state.next_config is not None or _alert_dir(app).parent.name=="nextgen"):
+            try:
+                import json
+
+                from predictor.nextgen.common import instant, utcnow
+                stamp=json.loads((home/"heartbeat.json").read_bytes())
+                ok=stamp.get("status")=="ok" and 0<=(utcnow()-instant(stamp["updated_at"])).total_seconds()<1200
+            except (ValueError, KeyError, TypeError,OSError):
+                ok=False
+            return JSONResponse({"status":"ok" if ok else "degraded"},headers=headers)
+        if mode=="internal":
+            return JSONResponse({"status":"ok" if Path(app.state.db_path).exists() else "degraded"},
+                                 headers=headers)
         return {"status": "ok" if Path(app.state.db_path).exists() else "degraded"}
 
     if mode == "internal":
         _register_internal(app, db_dep)
+        _register_next(app)
     _register_public(app, db_dep)  # spec §3.2：internal 模式挂载全部端点（?mode=public 视图可用）
 
     @app.get("/")
-    def index():
-        html_path = STATIC_DIR / "index.html"
+    @app.get("/legacy")
+    def index(request: Request):
+        use_next = mode == "internal" and request.url.path != "/legacy" and request.query_params.get("mode")!="public"
+        html_path = STATIC_DIR / ("next.html" if use_next else "index.html")
         try:
             html = html_path.read_text(encoding="utf-8")
         except OSError:
             return FileResponse(html_path)
         # 静态资源 mtime 版本号：文件一改 URL 就变，浏览器缓存即失效
         #（根治“改完前端不生效”；query 不影响 StaticFiles 取文件）。
-        for asset in ("style.css", "app.js"):
+        for asset in ("next.css", "next.js") if use_next else ("style.css", "app.js"):
             try:
                 v = int((STATIC_DIR / asset).stat().st_mtime)
             except OSError:
                 continue
             html = html.replace(f"/static/{asset}", f"/static/{asset}?v={v}", 1)
+        if not use_next:
+            html=html.replace('<main id="app">','<aside class="protocol-note">旧协议归档 · 历史标签未经新协议核验，不能用于前瞻战绩。</aside><main id="app">')
         # 告警横幅只注入 internal 模式（public 战绩榜不暴露内部运维信息）
         if app.state.mode != "internal":
             return HTMLResponse(html, headers={"cache-control": "no-cache"})
-        alert = _latest_unack_alert(Path(app.state.db_path).parent / "alerts")
+        alert = _latest_unack_alert(_alert_dir(app))
         if alert is None:
             return HTMLResponse(html, headers={"cache-control": "no-cache"})
+        if use_next and "-watchdog-" in alert["file"]:
+            import json
+
+            from predictor.nextgen.common import instant, utcnow
+            try:
+                state=json.loads((_alert_dir(app).parent/"watchdog.json").read_bytes())
+                checked=instant(state["at"])
+                if (state.get("exit_code")==0 and instant(alert["detected"])<checked
+                        and 0<=(utcnow()-checked).total_seconds()<420):
+                    alert={**alert,"recovered":True}
+            except (OSError,KeyError,ValueError,TypeError):
+                pass
         mk = '<main id="app"></main>'
-        html = html.replace(mk, _render_alert_banner(alert) + mk, 1)
+        banner=_render_alert_banner(alert)
+        if alert.get("recovered"):
+            banner=('<details class="resolved-notice"><summary>历史巡检告警 · 后续巡检已通过</summary>'
+                    +banner+"</details>")
+        html = html.replace(mk, banner + mk, 1)
         return HTMLResponse(html, headers={"cache-control": "no-cache"})
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
+
+
+def _alert_dir(app: FastAPI) -> Path:
+    base=Path(app.state.db_path).parent
+    configured=getattr(app.state,"next_config",None)
+    home=configured.home if configured else base/"nextgen"
+    return home/"alerts" if (home/"active-protocol").exists() else base/"alerts"
+
+
+def _register_next(app: FastAPI) -> None:
+    """Read-only private protocol routes. Never installed for a public deployment."""
+    from predictor.nextgen.common import Config
+    from predictor.nextgen.db import InvalidLedger, Ledger
+    from predictor.nextgen.evidence import replay
+    from predictor.nextgen.views import detail, notifications, overview, status
+
+    app.state.next_config = None
+
+    def ledger():
+        config = app.state.next_config
+        if config is None:
+            config = Config(home=Path(app.state.db_path).parent/"nextgen") if str(app.state.db_path)!="data/foresight.db" else Config()
+        return Ledger(config)
+
+    def private(call, *args):
+        try:
+            data=call(ledger(),*args)
+        except KeyError:
+            raise HTTPException(status_code=404,detail="没有此记录") from None
+        except (OSError, InvalidLedger):
+            raise HTTPException(status_code=503,detail="请检查账本服务和证据归档") from None
+        except Exception:
+            raise HTTPException(status_code=503,detail="无法读取私人账本，请检查服务日志") from None
+        return JSONResponse(data,headers={"cache-control":"private, no-store","x-content-type-options":"nosniff"})
+
+    @app.get("/api/v2/overview")
+    def next_overview(
+        cohort: str = Query(default="benchmark",pattern="^(benchmark|autonomous|user)$"),
+        horizon: str = Query(default="first",pattern="^(first|30d|7d|1d|final)$"),
+    ):
+        return private(overview,cohort,horizon)
+
+    @app.get("/api/v2/questions/{qid}")
+    def next_question(qid:str):
+        return private(detail,qid)
+
+    @app.get("/api/v2/replay/{freeze_id}")
+    def next_replay(freeze_id:str):
+        return private(replay,freeze_id)
+
+    @app.get("/api/v2/health")
+    def next_health():
+        return private(status)
+
+    @app.get("/api/v2/notifications")
+    def next_notifications():
+        return private(notifications)
+
+    @app.get("/api/v2/reader")
+    def next_reader(request: Request):
+        from predictor.nextgen.reader import respond
+
+        return respond(request, ledger)
 
 
 def _register_internal(app: FastAPI, db_dep) -> None:
@@ -230,6 +376,8 @@ def _register_internal(app: FastAPI, db_dep) -> None:
 
     @app.post("/api/ops/health/refresh")
     def ops_health_refresh(background_tasks: BackgroundTasks):
+        if app.state.next_config is not None or _alert_dir(app).parent.name=="nextgen":
+            return JSONResponse(status_code=202,content={"status":"scheduled","source":"private_watchdog"})
         background_tasks.add_task(refresh_probes)
         return JSONResponse(status_code=202, content={"status": "refreshing"})
 
@@ -257,12 +405,16 @@ def _register_internal(app: FastAPI, db_dep) -> None:
     @app.get("/api/ops/alerts")
     def ops_alerts():
         """最新未确认告警（评审 §3.5）：首页横幅数据源，无告警时 latest=null。"""
-        return {"latest": _latest_unack_alert(Path(app.state.db_path).parent / "alerts")}
+        latest = _latest_unack_alert(_alert_dir(app))
+        if latest and "-watchdog-" in latest["file"]:
+            latest["receipt"] = _alert_ticket(latest)
+        return JSONResponse({"latest": latest}, headers={"cache-control": "private, no-store"})
 
     @app.post("/api/ops/alerts/ack")
-    def ops_alerts_ack(origin: str | None = Header(default=None),
+    def ops_alerts_ack(seen: str | None = Query(default=None, max_length=64),
+                       origin: str | None = Header(default=None),
                        host: str | None = Header(default=None)):
-        """确认告警：最新未确认告警文件改名 .ack.md（退出横幅），303 回首页。
+        """确认当前页面所见的告警。新巡检告警需要绑定到已显示的回执。
 
         CSRF 防护（评审新问题#3）：浏览器跨源表单会带 Origin——存在且主机与
         本请求 Host 不一致时拒绝；无 Origin 的本地调用（curl/同源浏览器）放行。
@@ -272,14 +424,23 @@ def _register_internal(app: FastAPI, db_dep) -> None:
             rh = (host or "").split(":")[0]
             if oh and rh and oh != rh:
                 return JSONResponse(status_code=403, content={"detail": "cross-origin ack rejected"})
-        info = _latest_unack_alert(Path(app.state.db_path).parent / "alerts")
+        info = _latest_unack_alert(_alert_dir(app))
+        if ((seen is not None and (not info or _alert_ticket(info) != seen))
+                or (not seen and info and "-watchdog-" in info["file"])):
+            return HTMLResponse(
+                '<meta charset="utf-8"><p>告警已经变化或未指定要确认的记录。'
+                '未确认任何新告警。<a href="/">返回看板复核</a></p>',
+                status_code=409, headers={"cache-control": "no-store"},
+            )
         if info is not None:
-            f = Path(app.state.db_path).parent / "alerts" / info["file"]
+            f = _alert_dir(app) / info["file"]
             acked = f.with_suffix(".ack.md")
             try:
-                f.replace(acked)
+                if acked.exists() or acked.is_symlink() or _read_alert(f) != info:
+                    return JSONResponse(status_code=409, content={"detail": "告警已变化，请刷新后复核"})
+                f.rename(acked)
             except OSError:
-                pass
+                return JSONResponse(status_code=503, content={"detail": "无法保存告警确认记录"})
         return RedirectResponse("/", status_code=303)
 
 

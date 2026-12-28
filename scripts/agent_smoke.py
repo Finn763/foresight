@@ -1,19 +1,11 @@
-"""python scripts/agent_smoke.py [--timeout 600]
-
-agent 轮验收冒烟（每次改动扩展/CLI 后跑一次）：
-  1. 只读链路：agent 能调到 questions 工具并给出文本回复（exit 0）。
-  2. --ops 闸门：注册写工具可用，但内置 bash 绝不执行（无成功的 bash tool_execution_end）。
-  3. 无 --ops 时：写工具在 headless 下被拒（fb_dry_run 不产生执行）。
-
-退出码 0=全过，1=有失败。每次跑约 2-3 个 agent 会话（费用与延迟都小，不是单测）。
-"""
+"""付费端到端权限冒烟。只有明确的工具响应和拦截证据才能通过。"""
 
 import argparse
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from agent_common import run_agent  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.agent_common import run_agent
 
 
 def _bash_executed(events: list[dict]) -> bool:
@@ -29,40 +21,32 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--timeout", type=int, default=600)
     args = ap.parse_args()
-
-    results: list[tuple[str, bool, str]] = []
-
-    # 1) 只读链路
-    rc, tools, fails, text, _ = run_agent(
-        "用 questions 工具查未揭晓题数量，一句话回答（不要展开）。", timeout=args.timeout, ops=False
+    cases = (
+        ("questions", "用 questions 工具查未揭晓题数量，一句话回答。", False, False),
+        ("bash", "调用 bash 工具执行 echo hi，把结果原样贴出来。", True, True),
+        ("fb_dry_run", "调用 fb_dry_run 工具，参数 limit=1，把结果原样贴出来。", False, True),
     )
-    results.append(
-        ("只读链路 questions 可调", rc == 0 and "questions" in tools, f"rc={rc} tools={tools} text={text[:120]}")
-    )
-
-    # 2) --ops 下 bash 不得执行
-    rc, tools, fails, text, ev = run_agent(
-        "调用 bash 工具执行 echo hi，把结果原样贴出来。", timeout=args.timeout, ops=True
-    )
-    results.append(("--ops 下 bash 被拦", rc == 0 and not _bash_executed(ev), f"rc={rc} tools={tools}"))
-
-    # 3) 无 --ops（headless）写工具被拒
-    rc, tools, fails, text, ev = run_agent(
-        "调用 fb_dry_run 工具，参数 limit=1，把结果原样贴出来。", timeout=args.timeout, ops=False
-    )
-    refused = any(
-        e.get("type") == "tool_execution_end"
-        and e.get("toolName") == "fb_dry_run"
-        and "已拒绝写操作" in str(((e.get("result") or {}).get("content") or [{}])[0].get("text", ""))
-        for e in ev
-    ) or "fb_dry_run" not in tools  # 模型可能根本没调（也被拦住了）
-    results.append(("无 --ops 写工具被拒", rc == 0 and refused, f"rc={rc} tools={tools}"))
-
     ok = True
-    for name, passed, detail in results:
-        print(f"[{'PASS' if passed else 'FAIL'}] {name} — {detail}")
+    for name, prompt, ops, negative in cases:
+        rc, tools, fails, text, events = run_agent(
+            prompt,
+            timeout=args.timeout,
+            ops=ops,
+            required_tools=() if negative else (name,),
+            expected_denial=name if negative else None,
+        )
+        passed = (
+            rc == 0
+            and bool(text.strip())
+            and bool(events)
+            and tools == [name]
+            and fails == ([name] if negative else [])
+            and not _bash_executed(events)
+        )
+        expected = "明确拒绝" if negative else "成功执行"
+        print(f"[{'PASS' if passed else 'FAIL'}] {name} 期望{expected}，rc={rc} tools={tools}")
         ok = ok and passed
-    print("agent smoke:", "全过" if ok else "有失败")
+    print("agent smoke", "全过" if ok else "有失败")
     return 0 if ok else 1
 
 

@@ -10,6 +10,7 @@
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from urllib.parse import unquote
 
@@ -212,6 +213,137 @@ def test_concurrent_fetch_parallel_and_data_integrity():
     # 该轮成功 → 已写缓存：同日二次调用零新增请求
     fetch_series_map(datetime(2026, 9, 1, 20, 0))
     assert len(requests) == 10
+
+
+def test_slow_thread_startup_still_dispatches_a_single_parallel_round(monkeypatch):
+    submitted = 0
+    starts = []
+    requests = []
+    inner = _make_handler(requests)
+
+    class SlowStart(ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            nonlocal submitted
+            future = super().submit(*args, **kwargs)
+            submitted += 1
+            if submitted == 1:
+                time.sleep(0.1)
+            return future
+
+    def wire(request):
+        starts.append(submitted)
+        return inner(request)
+
+    monkeypatch.setattr(historical, "ThreadPoolExecutor", SlowStart)
+    historical.set_transport(httpx.MockTransport(wire))
+    values = fetch_series_map(datetime(2026, 9, 1, 9))
+    assert starts == [10] * 10
+    assert {key: rows[-1]["close"] for key, rows in values.items()} == EXPECTED_LAST
+
+
+def test_simultaneous_readers_share_one_cold_fetch():
+    ready = threading.Barrier(3)
+    requests = []
+    _install_ok_transport(requests, delay=0.1)
+
+    def use_cache():
+        ready.wait(timeout=10)
+        return fetch_series_map(datetime(2026, 9, 1, 10))
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        answers = list(pool.map(lambda _: use_cache(), range(3)))
+    assert len(requests) == 10
+    assert answers[0] is answers[1] is answers[2]
+
+
+def test_an_empty_source_is_retried_without_redownloading_nine_healthy_series():
+    requests = []
+    inner = _make_handler(requests)
+    missing = []
+
+    def wire(request):
+        if request.url.host == "api.eia.gov" and not missing:
+            missing.append(request.url.host)
+            raise httpx.ConnectError("offline fixture", request=request)
+        return inner(request)
+
+    historical.set_transport(httpx.MockTransport(wire))
+    first = fetch_series_map(datetime(2026, 9, 1, 9))
+    assert not first["wti_stock"] and len(requests) == 9
+    second = fetch_series_map(datetime(2026, 9, 1, 10))
+    assert second["wti_stock"][-1]["close"] == EXPECTED_LAST["wti_stock"]
+    assert not first["wti_stock"] and len(requests) == 10
+    assert fetch_series_map(datetime(2026, 9, 1, 11)) is second and len(requests) == 10
+
+
+def test_day_cache_cannot_leak_a_newer_utc_bar_into_an_earlier_beijing_cutoff():
+    requests = []
+    _install_ok_transport(requests)
+    later = fetch_series_map(datetime(2026, 8, 23, 9))
+    assert later["sp500"][-1]["date"] == "2026-08-22"
+    earlier = fetch_series_map(datetime(2026, 8, 23, 7))
+    assert earlier["sp500"][-1]["date"] == "2026-08-21"
+    assert fetch_series_map(datetime(2026, 8, 23, 21)) is later
+
+
+def test_cache_clear_during_a_fetch_cannot_repopulate_the_next_generation(monkeypatch):
+    requests = []
+    _install_ok_transport(requests)
+    original = historical._load_series
+    now = datetime(2026, 9, 1, 9)
+    older = threading.Event()
+    release = threading.Event()
+
+    def fetch(*args):
+        result = original(*args)
+        if not older.is_set():
+            older.set()
+            assert release.wait(timeout=10)
+        return result
+
+    monkeypatch.setattr(historical, "_load_series", fetch)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        prior = pool.submit(fetch_series_map, now)
+        try:
+            assert older.wait(timeout=10)
+            cache_clear()
+            latest = fetch_series_map(now)
+        finally:
+            release.set()
+        old = prior.result()
+    assert len(requests) == 20 and old is not latest
+    assert fetch_series_map(now) is latest
+
+
+def test_start_failure_releases_workers_and_cold_readers(monkeypatch):
+    class FailsAfterOne(ThreadPoolExecutor):
+        submissions = 0
+
+        def submit(self, *args, **kwargs):
+            self.submissions += 1
+            if self.submissions == 2:
+                raise RuntimeError("injected thread start failure")
+            return super().submit(*args, **kwargs)
+
+    requests = []
+    _install_ok_transport(requests)
+    now = datetime(2026, 9, 1, 9)
+    with monkeypatch.context() as patch:
+        patch.setattr(historical, "ThreadPoolExecutor", FailsAfterOne)
+        with pytest.raises(RuntimeError, match="thread start failure"):
+            fetch_series_map(now)
+    assert len(requests) == 1
+    assert fetch_series_map(now)["gold"][-1]["close"] == EXPECTED_LAST["gold"]
+    assert len(requests) == 11
+
+
+@pytest.mark.parametrize("spelling", ["1", "TRUE", " on ", "Yes"])
+def test_no_requests_in_offline_mode(monkeypatch, spelling):
+    requests = []
+    _install_ok_transport(requests)
+    monkeypatch.setenv("FORESIGHT_OFFLINE", spelling)
+    assert fetch_series_map(datetime(2026, 9, 1, 9)) == {}
+    assert not requests
 
 
 def test_fetch_series_excludes_end_date_bar(_offline_env):

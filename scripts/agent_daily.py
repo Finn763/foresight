@@ -4,7 +4,7 @@
   以 foresight CLI（--mode json --ops）拉起 agent，让它自己看健康/事件/题池，
   并跑自主选题（autopick 工具，非 dry-run）。
 
-边界：只做「看 + 选题 + 汇报」，不跑预测轮——预测仍由 scripts/daily.py 09:00 兜底。
+边界：仅检查、选题和汇报。工具白名单限制为 health、events、questions 和 autopick。
       --ops 只放行注册写工具，内置 bash/edit/write 仍被扩展拦截。
 stdout 由 run_silent 重定向到 data/agent-daily.log。
 退出码：0=完成；1=失败/超时（当日 Python 任务不受影响）。
@@ -12,11 +12,13 @@ stdout 由 run_silent 重定向到 data/agent-daily.log。
 
 import argparse
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from agent_common import run_agent  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.agent_common import run_agent
+
+REQUIRED_TOOLS = ("health", "events", "questions", "autopick")
 
 PROMPT = """你是 Foresight 的每日运维轮（无人值守，{date}）。按顺序执行，每步如实汇报，不要编造数字：
 
@@ -36,21 +38,24 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="只打印 prompt，不执行")
     args = ap.parse_args()
 
-    prompt = PROMPT.format(date=datetime.now().strftime("%Y-%m-%d"))
+    now = datetime.now(UTC)
+    prompt = PROMPT.format(date=now.strftime("%Y-%m-%d UTC"))
     if args.dry_run:
         print(f"[dry-run] prompt {len(prompt)} 字，前 120 字：{prompt[:120]}")
         return 0
 
-    print(f"agent 轮启动 {datetime.now():%Y-%m-%d %H:%M:%S}（timeout={args.timeout}s）", flush=True)
-    rc, tools, failures, text, _ = run_agent(prompt, timeout=args.timeout, ops=True)
+    print(f"agent 轮启动 {now.isoformat()}（timeout={args.timeout}s）", flush=True)
+    rc, tools, failures, text, events = run_agent(
+        prompt, timeout=args.timeout, ops=True, required_tools=REQUIRED_TOOLS
+    )
     print(f"agent 工具调用：{tools or '无'}")
     if failures:
         print(f"工具报错：{', '.join(failures)}")
-    print("--- agent 日报 ---")
-    print((text or "(无文本输出)")[:4000])
-    if rc != 0:
-        print(f"agent 轮失败 rc={rc}")
+    if rc or failures or not text.strip() or not events or set(tools) != set(REQUIRED_TOOLS):
+        print(f"agent 轮失败 rc={rc}，{text[:300] if rc else '未完成必要的工具调用或日报'}")
         return 1
+    print("--- agent 日报 ---")
+    print(text[:4000])
     return 0
 
 

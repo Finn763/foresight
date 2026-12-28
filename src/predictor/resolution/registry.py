@@ -1,4 +1,4 @@
-"""A 类 resolver 注册表。A → MarketResolver；B → LLMResolver（DeepSeek Search + 双采样）；C → None。"""
+"""旧版注册表。A 自动，B 仅离线复核入口可取建议器，C 人工。"""
 
 from predictor.resolution.market_resolver import SYMBOL_MAP, MarketResolver
 from predictor.resolution.quotes import fetch_close, fetch_kline, fetch_prev_close
@@ -21,12 +21,10 @@ def _default_client():
 
 
 def get_resolver(resolution_class: str, storage=None):
-    """A → MarketResolver（默认双源配置）；B → LLMResolver（storage 注入护栏日志，
-    client 共享缓存）；C → None。B 类 client 构造失败（如缺 API key）→ None
-    （退化为 pending，不崩轮）。"""
+    """连接写入轮的调用方禁用 B 类。独立复核工具可获取只供参考的 LLM 建议。"""
     if resolution_class == "A":
         return MarketResolver(fetch_close, fetch_prev_close, fetch_kline=fetch_kline)
-    if resolution_class == "B":
+    if resolution_class == "B" and storage is None:
         from predictor.resolution.llm_resolver import LLMResolver
 
         client = _default_client()

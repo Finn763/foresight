@@ -4,10 +4,15 @@ import asyncio
 import json
 import threading
 from datetime import date
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+
+from predictor.ops.cutover import protected
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 # 截断重试的输出 token 上限。deepseek-v4-flash 推理 token 可占输出 86-99%
 # （8-14 实测 reasoning_tokens=1315-2458 对 ~200 token 的最终答案），逐次翻倍
@@ -62,6 +67,27 @@ class LLMError(Exception):
     pass
 
 
+def require_legacy_network(root: Path | None = None) -> None:
+    """旧入口和每次真实发送都复检，切换目录或重试不能绕开部署标记。"""
+    if protected() or protected(root or _PROJECT_ROOT):
+        raise PermissionError("新协议已启用，旧工具禁止联网调用模型或对外提交")
+
+
+class _LegacyHTTPClient(httpx.AsyncClient):
+    """按实际绑定的传输区分离线替身与联网客户端，逐次拦截四种 POST。"""
+
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None, timeout: float):
+        super().__init__(transport=transport, timeout=timeout)
+        self._offline = isinstance(transport, httpx.AsyncBaseTransport) and not isinstance(
+            transport, httpx.AsyncHTTPTransport
+        )
+
+    async def post(self, url, **kwargs) -> httpx.Response:
+        if not self._offline:
+            require_legacy_network()
+        return await super().post(url, **kwargs)
+
+
 def _has_answer(items) -> bool:
     for item in items:
         if item.get("type") == "output_text":
@@ -90,7 +116,7 @@ def _error_detail(resp: httpx.Response) -> str:
     return str(message)[:200] if message else resp.text[:200]
 
 
-async def _post_with_retry(client, url, payload, headers, max_retries, check):
+async def _post_with_retry(client: _LegacyHTTPClient, url, payload, headers, max_retries, check):
     """通用重试循环：check(data, payload, attempt) -> True=命中直接返回, False=需重试(已就地改 payload)."""
     last_err: Exception | None = None
     for attempt in range(max_retries + 1):
@@ -186,7 +212,7 @@ class LLMClient:
                 return False
             return True
 
-        async with httpx.AsyncClient(transport=self._transport, timeout=self.timeout) as client:
+        async with _LegacyHTTPClient(transport=self._transport, timeout=self.timeout) as client:
             data = await _post_with_retry(client, url, payload, headers, self.max_retries, _check)
         msg = data["choices"][0]["message"]
         content = msg.get("content") or ""
@@ -226,7 +252,7 @@ class LLMClient:
             payload["ori_question"] = ori_question[:128]
         url = f"{self.base_url}/v1/tools/search"
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-        async with httpx.AsyncClient(transport=self._transport, timeout=self.timeout) as client:
+        async with _LegacyHTTPClient(transport=self._transport, timeout=self.timeout) as client:
             data = await _post_with_retry(client, url, payload, headers, self.max_retries, None)
         results = data.get("results") if isinstance(data, dict) else None
         return results if isinstance(results, list) else []
@@ -250,7 +276,7 @@ class LLMClient:
         url_ = f"{self.base_url}/v1/tools/fetch"
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         last_err: Exception | None = None
-        async with httpx.AsyncClient(transport=self._transport, timeout=self.timeout) as client:
+        async with _LegacyHTTPClient(transport=self._transport, timeout=self.timeout) as client:
             for attempt in range(self.max_retries + 1):
                 try:
                     resp = await client.post(url_, json=payload, headers=headers)
@@ -357,5 +383,5 @@ class LLMClient:
                 return False
             return True
 
-        async with httpx.AsyncClient(transport=self._transport, timeout=timeout or 120.0) as client:
+        async with _LegacyHTTPClient(transport=self._transport, timeout=timeout or 120.0) as client:
             return await _post_with_retry(client, url, payload, headers, self.max_retries, _check)

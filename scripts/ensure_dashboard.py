@@ -22,6 +22,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+STATE_DIR = ROOT / "data" / "nextgen"
+PORT_FILE = STATE_DIR / "dashboard.port"
+PORTS = (8765, 18765, 28765)
 PORT = 8765
 PY = ROOT / ".venv" / "Scripts" / "python.exe"
 SRV_SCRIPT = ROOT / "scripts" / "web_server.py"
@@ -40,11 +43,11 @@ def _log_line(msg: str) -> None:
         pass
 
 
-def listening(port: int = PORT) -> bool:
+def listening(port: int | None = None) -> bool:
     """端口是否已监听（connect_ex 成功即有人监听）。"""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(2)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+        return s.connect_ex(("127.0.0.1", port or PORT)) == 0
 
 
 def _http_ok() -> bool:
@@ -53,11 +56,19 @@ def _http_ok() -> bool:
     /api/health 在缺库/被锁时返回 200+degraded（server.py 刻意设计，503 只在异常
     路径），因此 200 即视为降级存活；非 200/超时 = 不是我们的服务。
     """
+    import hashlib
     import urllib.request
 
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/health", timeout=3) as r:
-            return r.status == 200
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{PORT}/api/health", timeout=3) as r:
+            value = STATE_DIR.resolve().as_posix().lower()
+            expected = hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
+            return (
+                r.status == 200
+                and r.headers.get("X-Foresight") == "private-v2"
+                and r.headers.get("X-Foresight-Instance") == expected
+            )
     except Exception:
         return False
 
@@ -89,7 +100,13 @@ def _launch_argv(argv: list[str]) -> list[str]:
     """base 解释器 + sys.path 注入（等价 run_silent.py 的做法），再执行 web_server。"""
     sp = ROOT / ".venv" / "Lib" / "site-packages"
     if not sp.is_dir():
-        sp = ROOT / ".venv" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+        sp = (
+            ROOT
+            / ".venv"
+            / "lib"
+            / f"python{sys.version_info.major}.{sys.version_info.minor}"
+            / "site-packages"
+        )
     bootstrap = (
         "import sys;"
         f"sys.path.insert(0, {str(sp)!r});"
@@ -102,7 +119,7 @@ def _launch_argv(argv: list[str]) -> list[str]:
     return [str(_base_python()), "-E", "-X", "utf8", "-c", bootstrap]
 
 
-def launch(argv: list[str] | None = None) -> subprocess.Popen:
+def launch(argv: list[str] | None = None, *, release: Path | None = None) -> subprocess.Popen:
     """DETACHED 无窗拉起 web_server.py（base 解释器 + 注入 venv site-packages）。
 
     argv 透传（默认空 → web_server 默认 internal 模式 127.0.0.1:8765）；测试可用
@@ -123,7 +140,8 @@ def launch(argv: list[str] | None = None) -> subprocess.Popen:
     # UnicodeEncodeError 崩溃；-X utf8 为主，环境变量为兜底。
     env["PYTHONIOENCODING"] = "utf-8"
     _LOG.parent.mkdir(parents=True, exist_ok=True)
-    cmd = _launch_argv(argv or [])
+    flags_web = argv or ["--port", str(PORT)]
+    cmd = [str(release), "web", *flags_web] if release else _launch_argv(flags_web)
     kwargs = dict(
         cwd=str(ROOT),
         stdin=subprocess.DEVNULL,
@@ -176,5 +194,47 @@ def main(
     return 0
 
 
+def ensure(*, open_browser=False):
+    """Use the last confirmed private instance, even when a local client owns the default port."""
+    global PORT
+    from predictor.ops.lock import wait_acquire
+
+    with wait_acquire(
+        STATE_DIR / "dashboard.lock", timeout_seconds=36, poll_seconds=0.3, caller="dashboard"
+    ):
+        try:
+            old = int(PORT_FILE.read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            old = PORTS[0]
+        order = sorted(PORTS, key=lambda p: p != old)
+        for port in order:
+            PORT = port
+            if listening():
+                if not _http_ok():
+                    continue
+            else:
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as test:
+                        test.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+                from switch_runtime import selected
+
+                exe = selected(STATE_DIR)
+                if main(launch_fn=lambda: launch(release=exe), venv=exe or PY) != 0:
+                    continue
+            tmp = PORT_FILE.with_suffix(".part")
+            tmp.write_text(str(port), encoding="ascii")
+            tmp.replace(PORT_FILE)
+            if open_browser:
+                import webbrowser
+
+                webbrowser.open(f"http://127.0.0.1:{PORT}/")
+            return 0
+    return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.path.insert(0, str(ROOT / "scripts"))
+    sys.path.insert(0, str(ROOT / "src"))
+    sys.exit(ensure(open_browser="--open" in sys.argv))

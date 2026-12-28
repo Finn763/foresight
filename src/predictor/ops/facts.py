@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from predictor.ops import lock
+from predictor.ops.legacy import db_time
 from predictor.ops.manual import manual_candidates
 
 
@@ -24,21 +25,25 @@ def build_facts(st, now: datetime, *, lock_state: str | None = None) -> dict:
         k: {"started": False, "completed": False}
         for k in ("daily_predict", "evolve_predict", "evolve_resolve")
     }
-    today_start = datetime.combine(now.date(), datetime.min.time())
+    now = db_time(now)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     # 揭晓轮只有 16:30 一条轨道，健康检查却在 09:35/16:40；16:40 时宽限（18:30）
     # 未到，只能看到 pending。故额外回看昨日，供 assess 判断「上一个已过宽限的
     # 揭晓窗口是否完成」，避免揭晓轮停摆隔天就再也无人告警。
     lookback_start = today_start - timedelta(days=1)
     last_resolve_started = None
     last_resolve_completed = None
-    for ev in st.list_events(types=["round_started", "round_completed"], limit=1000):
+    latest = set()
+    for ev in st.list_events(
+        types=["round_started", "round_completed", "round_failed"], limit=1000
+    ):
         if ev["ts"] < lookback_start:
             break  # id 倒序：更早的事件不用再看
         try:
             key = json.loads(ev["detail"] or "{}").get("round")
         except Exception:
             continue
-        if key not in rounds:
+        if not isinstance(key, str) or key not in rounds:
             continue
         if key == "evolve_resolve":
             day = ev["ts"].date()
@@ -46,8 +51,13 @@ def build_facts(st, now: datetime, *, lock_state: str | None = None) -> dict:
                 last_resolve_completed = max(last_resolve_completed or day, day)
             else:
                 last_resolve_started = max(last_resolve_started or day, day)
-        elif ev["ts"] >= today_start:
-            rounds[key]["completed" if ev["event_type"] == "round_completed" else "started"] = True
+        if ev["ts"].date() == now.date():
+            # 按 id 倒序，最新一次执行决定成功与否，不能用更早的成功掩盖后续失败。
+            if key not in latest:
+                rounds[key]["completed"] = ev["event_type"] == "round_completed"
+                latest.add(key)
+            if ev["event_type"] != "round_completed":
+                rounds[key]["started"] = True
 
     backlog = st.ops_backlog(now)
     manual = manual_candidates(st, now)

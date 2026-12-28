@@ -30,12 +30,12 @@ from predictor.data.polymarket_source import (
     translate_title,
 )
 from predictor.data.storage import Storage
-from predictor.llm.client import LLMClient
+from predictor.llm.client import LLMClient, require_legacy_network
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--db", default=Settings().db_path)
+    ap.add_argument("--db")
     ap.add_argument("--per-tier", type=int, default=8, help="每档（短/中/长）最多入库题数")
     ap.add_argument("--min-volume", type=float, default=1000.0, help="市场累计成交额门槛（美元）")
     ap.add_argument("--dry-run", action="store_true", help="只打印候选，不翻译不落库")
@@ -50,7 +50,10 @@ def main() -> int:
     ap.error = _error  # type: ignore[method-assign]
     args = ap.parse_args()
 
-    settings = Settings()
+    # 显式隔离库允许注入离线行情。真实请求、加载翻译配置各自复检。
+    if not args.db:
+        require_legacy_network()
+        args.db = Settings().db_path
     try:
         st = Storage(args.db)
         st.create_schema()
@@ -63,7 +66,7 @@ def main() -> int:
 
     now = datetime.now(UTC)
     horizon_end = now + timedelta(days=90)
-    with httpx.Client() as http:
+    with httpx.Client(event_hooks={"request": [lambda _: require_legacy_network()]}) as http:
         try:
             markets: list[dict] = []
             offset = 0
@@ -91,9 +94,10 @@ def main() -> int:
     print(f"候选 {len(candidates)}（去重后新增 {len(fresh)}）")
 
     llm = None
-    if not args.dry_run and not args.no_translate:
+    if fresh and not args.dry_run and not args.no_translate:
+        require_legacy_network()
         try:
-            llm = LLMClient(**settings.llm_client_kwargs)
+            llm = LLMClient(**Settings().llm_client_kwargs)
         except Exception as e:
             print(f"警告：LLM 客户端构造失败（{e}），本轮跳过翻译保留英文题面")
 

@@ -1,0 +1,34 @@
+[Unit]
+Description=Foresight primary scheduler
+After=postgresql.service network.target
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/foresight/current
+EnvironmentFile=/etc/foresight/foresight.conf
+User=foresight
+Group=foresight
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal
+ExecStartPre=/opt/foresight/current/.venv/bin/python -I -B -X utf8 deploy/linux/admin.py ready
+Restart=always
+RestartSec=30s
+TimeoutStartSec=60s
+TimeoutStopSec=60s
+KillMode=control-group
+ReadWritePaths=/var/lib/foresight/nextgen /var/lib/foresight/backups
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+Environment=DISCOVERY=--existing
+ExecStart=/opt/foresight/current/.venv/bin/python -I -B -u -X utf8 scripts/service.py --serve --no-dashboard --interval 300 --seconds 240 --limit 26 $DISCOVERY
+
+[Install]
+WantedBy=multi-user.target

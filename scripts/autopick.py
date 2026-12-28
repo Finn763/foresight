@@ -37,6 +37,8 @@ from xml.etree import ElementTree
 
 import httpx
 
+from predictor.llm.client import require_legacy_network
+
 # ---------------------------------------------------------------- 配置常量
 
 # 配置常量（并入项目后：默认路径跟随脚本位置，Windows/WSL 通用）
@@ -219,6 +221,7 @@ def fetch_news(http: httpx.Client, now: datetime) -> tuple[list[dict], dict]:
     lo = now - timedelta(hours=WINDOW_HOURS)
     hi = now + timedelta(hours=1)
     for name, url in NEWS_SOURCES.items():
+        require_legacy_network(_PROJECT_ROOT)
         try:
             resp = http.get(url, headers={"User-Agent": USER_AGENT}, timeout=20.0)
             resp.raise_for_status()
@@ -288,6 +291,7 @@ class LLM:
         last_err = None
         with httpx.Client(timeout=120.0) as http:
             for attempt in range(3):
+                require_legacy_network(_PROJECT_ROOT)
                 try:
                     resp = http.post(url, json=payload, headers=headers)
                     if resp.status_code >= 400:
@@ -490,12 +494,22 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="只跑流程不落盘")
     args = ap.parse_args()
 
+    require_legacy_network(_PROJECT_ROOT)
     now = datetime.now(UTC)
     today = now.strftime("%Y-%m-%d")
     out_dir = Path(args.out_dir)
     autopick_dir = out_dir / "autopick"
     reg_path = autopick_dir / "registry.jsonl"
 
+    reg = load_registry(reg_path)
+    daily_done = sum(1 for r in reg["rows"] if r.get("date") == today)
+    quota = max(0, args.max_picks - daily_done)
+    if not quota:
+        print("今日配额已用完，本轮不建题（幂等）")
+        print("[5/5] 完成。")
+        return 0
+
+    require_legacy_network(_PROJECT_ROOT)
     env = parse_env_file(Path(args.env_file))
     os_env = __import__("os").environ
     api_key = os_env.get("DEEPSEEK_API_KEY") or env.get("DEEPSEEK_API_KEY", "")
@@ -503,7 +517,10 @@ def main() -> int:
     model = os_env.get("DEEPSEEK_MODEL") or env.get("DEEPSEEK_MODEL", "deepseek-flash")
 
     print(f"[1/5] 扫新闻（48h 窗口，{len(NEWS_SOURCES)} 个源）...")
-    with httpx.Client(follow_redirects=True) as http:
+    with httpx.Client(
+        follow_redirects=True,
+        event_hooks={"request": [lambda _: require_legacy_network(_PROJECT_ROOT)]},
+    ) as http:
         items, src_stats = fetch_news(http, now)
     if len(items) < 10:
         print(f"错误：候选不足 10 条（仅 {len(items)}），退出。")
@@ -530,13 +547,9 @@ def main() -> int:
     passes.sort(key=lambda x: -(x.get("score") or 0))
     print(f"      达标候选 {len(passes)} 条（score≥{args.min_score}，public/b2b≥3）")
 
-    reg = load_registry(reg_path)
     fresh = [s for s in passes
              if not is_duplicate(reg, s["title"], s.get("event_key", ""), autopick_dir,
                                  news_url=s["url"])]
-    # 每日配额：注册表里今天已建题数，占掉当日额度 → 同日重跑不会超额补题（幂等）
-    daily_done = sum(1 for r in reg["rows"] if r.get("date") == today)
-    quota = max(0, args.max_picks - daily_done)
     print(f"      判重后新候选 {len(fresh)} 条；今日已建 {daily_done} 道，剩余配额 {quota}")
 
     print(f"[3/5] LLM 出题（配额 {quota} 道）...")
@@ -567,16 +580,16 @@ def main() -> int:
             q = build_question(cand, s, now)
             picks.append({"question": q, "news": s, "candidate": cand})
             print(f"      [OK] #{len(picks)} {cand['title']}（closes {cand['closes_at']}，p={cand['probability']}）")
+        except PermissionError:
+            raise
         except Exception as e:
             print(f"      跳过（出题异常）: {s['title'][:60]} — {type(e).__name__}: {str(e)[:120]}")
     if not picks:
-        if quota == 0:
-            print("今日配额已用完，本轮不建题（幂等）")
-        else:
-            print("警告：本轮无新题产出（可能全被判重或校验不过）")
+        print("警告：本轮无新题产出（可能全被判重或校验不过）")
 
     print("[4/5] 落盘...")
     if not args.dry_run:
+        require_legacy_network(_PROJECT_ROOT)
         autopick_dir.mkdir(parents=True, exist_ok=True)
         brief_lines = []
         created_files = []

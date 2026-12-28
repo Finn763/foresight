@@ -25,7 +25,7 @@ from predictor.calibration.calibrate import (
 )
 from predictor.calibration.isotonic import IsotonicCalibrator
 from predictor.calibration.postprocess import clamp
-from predictor.llm.evidence import asearch_evidence
+from predictor.llm.evidence import SearchDocument, evidence_documents
 from predictor.pipeline import Prediction
 
 
@@ -149,8 +149,9 @@ def _parse_sample(raw: dict, allowed_urls=()) -> dict:
 async def _asample(
     title: str, closes_at: datetime, now: datetime, client, baseline, historical_context: str
 ) -> dict:
-    evidence, urls = await asearch_evidence(client, title, ori_question=title, count=8)
-    if not urls:
+    results = await client.asearch(title, ori_question=title, count=8)
+    evidence, docs = evidence_documents(results)
+    if not docs:
         raise ValueError("搜索无结果（证据缺失）")
     raw = await client.aresponses_create(
         input='根据给定检索结果预测该事件发生的概率。输出 JSON：{"probability": 0-1, "rationale": "", "citations": []}',
@@ -162,7 +163,9 @@ async def _asample(
         temperature=0.5,
         json_format=True,
     )
-    return _parse_sample(raw, urls)
+    sample = _parse_sample(raw, docs)
+    sample["documents"] = [docs[url] for url in sample["citations"]]
+    return sample
 
 
 def _sample(
@@ -170,6 +173,40 @@ def _sample(
 ) -> dict:
     # ponytail: shim kept for test compat, async path is canonical
     return asyncio.run(_asample(title, closes_at, now, client, baseline, historical_context))
+
+
+def _store_evidence(storage, question_id: int, samples: list[dict]) -> list[int]:
+    """旧库同题同 URL 只容纳一个版本。任一引用无法核实就放弃整次预测。"""
+    docs: dict[str, SearchDocument] = {}
+    for sample in samples:
+        for url, doc in zip(sample["citations"], sample["documents"], strict=True):
+            if doc.url != url or not doc.content.strip():
+                raise ValueError("采样引用与证据不符")
+            if docs.setdefault(url, doc) != doc:
+                raise ValueError("不同采样引用了同一 URL 的不同版本")
+    ids = []
+    for doc in docs.values():
+        doc_id = storage.add_document(
+            question_id,
+            source=doc.source,
+            url=doc.url,
+            title=doc.title,
+            content=doc.content,
+            published_at=doc.published_at,
+        )
+        ids.append(doc_id)
+    # One read verifies the complete binding, including reuse of a historical URL.
+    if not ids or len(set(ids))!=len(docs):
+        raise ValueError("引用与文档不是一一对应")
+    rows=storage._conn.execute(
+        "SELECT id,url,title,source,content,published_at FROM source_documents "
+        "WHERE question_id=? AND id IN ("+",".join("?" for _ in ids)+")",
+        [question_id,*ids]).fetchall()
+    saved={row[0]:row[1:] for row in rows}
+    for did,doc in zip(ids,docs.values(),strict=True):
+        if saved.get(did)!=(doc.url,doc.title,doc.source,doc.content,doc.published_at):
+            raise ValueError("已存证据与采样引用不一致")
+    return ids
 
 
 def _report(
@@ -280,45 +317,32 @@ def websearch_predict(
     raw_prob = statistics.mean(probs)
     prob = clamp(apply_calibrator(raw_prob, calibrator))
     citations = list(dict.fromkeys(u for s in samples for u in s["citations"]))
-    evidence_ids = []
-    for u in citations:
-        try:
-            evidence_ids.append(
-                storage.add_document(
-                    question_id,
-                    source="llm_websearch",
-                    url=u,
-                    title=u[:200],
-                    content="",
-                    published_at=None,
-                )
+    rationale = min(samples, key=lambda s: abs(s["probability"] - raw_prob))["rationale"]
+    model_name = f"{getattr(client, 'model', None) or 'unknown'}-websearch"
+    model_runs = {model_name: probs}
+    try:
+        with storage.write_batch():
+            evidence_ids = _store_evidence(storage, question_id, samples)
+            pid = storage.add_prediction(
+                question_id,prob,evidence_ids=evidence_ids,model_runs=model_runs,
+                arm="websearch",raw_probability=raw_prob,
             )
-        except Exception:
-            continue
-    if not evidence_ids:
+    except Exception:
         if storage is not None:
             try:
                 storage.log_evolution(
                     "prediction_skipped",
                     json.dumps(
-                        {"qid": question_id, "detail": "evidence write failed (引用无法落库)"},
+                        {
+                            "qid": question_id,
+                            "detail": "evidence write failed (引用冲突或无法落库)",
+                        },
                         ensure_ascii=False,
                     ),
                 )
             except Exception:
                 pass
         return None
-    rationale = min(samples, key=lambda s: abs(s["probability"] - raw_prob))["rationale"]
-    model_name = f"{getattr(client, 'model', None) or 'unknown'}-websearch"
-    model_runs = {model_name: probs}
-    pid = storage.add_prediction(
-        question_id,
-        prob,
-        evidence_ids=evidence_ids,
-        model_runs=model_runs,
-        arm="websearch",
-        raw_probability=raw_prob,
-    )
     return Prediction(
         id=pid,
         question_id=question_id,

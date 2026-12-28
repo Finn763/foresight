@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f3f6fb">
+  <title>事件追踪 · Foresight</title>
+  <link rel="icon" href="/static/next-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/next.css">
+  <script src="/static/next.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#app">跳到主要内容</a>
+  <header class="mast">
+    <div class="wrap">
+      <a href="#events" class="brand"><img src="/static/next-mark.svg" width="35" height="35" alt="">Foresight</a>
+      <nav aria-label="主导航" id="pages">
+        <a href="#events">事件追踪</a>
+        <a href="#scores">预测表现</a>
+        <a href="#experiments">策略实验</a>
+        <a href="#reviews">人工复核<span id="review-count" hidden></span></a>
+        <a href="#health">运行状态<span id="signal" hidden></span></a>
+      </nav>
+      <div class="tools">
+        <a href="/legacy" id="legacy">旧版归档</a>
+        <button type="button" id="theme" aria-label="切换深浅主题"></button>
+      </div>
+    </div>
+  </header>
+  <div class="wrap">
+    <noscript>请启用 JavaScript 以读取预测和证据。旧版记录保留在<a href="/legacy">旧版归档</a>。</noscript>
+    <aside id="incoming" aria-label="新提醒" aria-live="polite" aria-atomic="true" hidden></aside>
+    <main id="app"></main>
+    <footer>
+      <span id="protocol"></span>
+      <span>所有时间均为 UTC</span>
+    </footer>
+  </div>
+  <div id="notice" class="sr" role="status"></div>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="drawer">
+      <div class="drawer-head">
+        <h2 id="detail-title" tabindex="-1">预测详情</h2>
+        <button type="button" id="close" aria-label="关闭预测详情" title="关闭（Esc）"></button>
+      </div>
+      <div id="record"></div>
+    </div>
+  </dialog>
+</body>
+</html>

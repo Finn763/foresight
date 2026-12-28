@@ -48,6 +48,14 @@ def apply_calibrator(p: float, cal: IsotonicCalibrator | None) -> float:
 def refresh_from_storage(storage: Any, *, path: str | Path = DEFAULT_CALIBRATOR_PATH) -> bool:
     """揭晓回填后重 fit 并落盘（resolve.py / pm_resolve.py 共用）。
     返回是否刷新；样本不足返回 False；异常上抛由调用方降级。"""
+    if Path(path).resolve()==Path(DEFAULT_CALIBRATOR_PATH).resolve() and hasattr(storage,"_conn"):
+        from predictor.ops.cutover import protected
+        if protected() or storage._conn.execute("""SELECT EXISTS(
+            SELECT 1 FROM questions WHERE outcome IS NOT NULL AND (
+                resolution_source IS NULL OR trim(resolution_source)='' OR
+                lower(trim(resolution_source)) LIKE 'llm%' OR lower(trim(resolution_source)) LIKE 'polymarket%'
+                OR json_extract_string(resolution_spec,'$.source')='polymarket'))""").fetchone()[0]:
+            return False
     cal = build_calibrator(storage)
     if cal is None:
         return False

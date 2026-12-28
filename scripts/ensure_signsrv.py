@@ -15,6 +15,20 @@ import sys
 import time
 from pathlib import Path
 
+# The prospective protocol retires the social scraper. Reuse the installed per-user
+# wake-up to check the application host, without loading the old crawler environment.
+_ROOT = Path(__file__).resolve().parents[1]
+_ACTIVE = _ROOT / "data" / "nextgen" / "active-protocol"
+if __name__ == "__main__" and (_ACTIVE.exists() or _ACTIVE.is_symlink()):
+    sys.path.insert(0,str(_ROOT/"scripts"))
+    if _ACTIVE.read_text(encoding="utf-8-sig").strip()!="prospective-1":
+        raise SystemExit(2)
+    if (_ACTIVE.parent/"paused").exists():
+        raise SystemExit(0)
+    from resident import host
+
+    raise SystemExit(host())
+
 PORT = 8989
 SRV = Path(__file__).resolve().parents[1] / "data" / "mediacrawler-pro-signsrv"
 # 不用 venv 的 pythonw.exe launcher：uv venv launcher 内部再 spawn 真实 python.exe

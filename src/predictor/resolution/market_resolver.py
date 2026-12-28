@@ -12,6 +12,7 @@
 """
 
 from datetime import datetime, timedelta
+from math import isfinite
 
 # instrument → {provider: symbol} 规范化映射。
 # Task 5/7 生成 resolution_spec 时据此填 source_primary/source_backup 与
@@ -39,6 +40,19 @@ _KLINE_FALLBACK = {
     "dji": ("yahoo", "^DJI"),
     "sh000001": ("yahoo", "000001.SS"),
 }
+
+
+def _valid_price(value) -> bool:
+    # 旧行情源仅覆盖正价标的。NaN 的任意大小比较都为假，不能据此生成 No。
+    return type(value) in (int, float) and isfinite(value) and value > 0
+
+
+def _valid_bars(bars) -> bool:
+    by_date = {}
+    for day, value in bars:
+        if not _valid_price(value) or by_date.setdefault(day, value) != value:
+            return False
+    return bool(by_date)
 
 
 class MarketResolver:
@@ -88,36 +102,49 @@ class MarketResolver:
             return None  # 取价/解析异常 → 降级（不猜）
 
     def _resolve_close(self, question, spec, now) -> tuple[bool, str] | None:
+        # 旧报价接口只给收盘序列，不能冒充盘中高低点或官方结算。
+        if spec.get("measurement", "close") != "close":
+            return None
         cond = spec["condition"]
+        if cond in ("gt_threshold", "lt_threshold") and not _valid_price(spec.get("value")):
+            return None
         if cond == "record_high":
             return self._resolve_record_high(question, spec)
         if cond in ("gt_threshold", "lt_threshold") and self._fetch_kline is not None:
-            # 阈值题是「窗口内是否触及」：必须看窗口内 max/min，不能看窗口后单点快照。
+            # 旧题默认按窗口日收盘极值。显式 close 只允许窗口末收盘。
             return self._resolve_threshold(question, spec, cond)
         primary = (spec["source_primary"], spec.get("compare_symbol"))
         p_price = self._fetch(*primary)
+        if not _valid_price(p_price):
+            return None
+        b_price = None
         backup_provider = spec.get("source_backup")
         backup_sym = self._backup_symbol(spec)
         if backup_provider and backup_sym:
             try:
                 b_price = self._fetch(backup_provider, backup_sym)
-                if abs(b_price - p_price) / max(p_price, 1e-9) > self._tol:
-                    return None  # T4 裁定：双源都可用但分歧 → 无条件降级人工（不猜）
             except Exception:
                 # 备源获取失败 → 单源 + 合理性兜底（偏离昨收 > sanity_drift 且无免责 → 降级）
                 if not self._sanity_ok(spec, *primary, p_price):
                     return None
-        cond = spec["condition"]
-        if cond == "gt_threshold":
-            return (p_price > spec["value"], primary[0])
-        if cond == "lt_threshold":
-            return (p_price < spec["value"], primary[0])
+            else:
+                if not _valid_price(b_price) or abs(b_price - p_price) / p_price >= self._tol:
+                    return None
         if cond == "gt_prev_close":
-            prev = self._fetch_prev_close(primary[0], primary[1])
-            if prev is None:
+            value = self._fetch_prev_close(*primary)
+        elif cond in ("gt_threshold", "lt_threshold"):
+            value = spec["value"]
+        else:
+            return None
+        if not _valid_price(value):
+            return None
+        positive = p_price < value if cond == "lt_threshold" else p_price > value
+        if b_price is not None:
+            # 价格在相对误差容限内，仍可能分处判定边界的两侧。
+            secondary = b_price < value if cond == "lt_threshold" else b_price > value
+            if positive != secondary:
                 return None
-            return (p_price > prev, primary[0])
-        return None
+        return (positive, primary[0])
 
     def _window_dates(self, question) -> tuple:
         """事件窗口的交易日边界：最后完整交易日 = closes 前一天（含北京清晨截止）。"""
@@ -151,7 +178,7 @@ class MarketResolver:
                 b_verdict, _ = self._judge_threshold(
                     self._fetch_kline(backup_provider, backup_symbol), question, spec, cond
                 )
-                if b_verdict is not None and b_verdict != verdict:
+                if b_verdict != verdict:
                     return None
             except Exception:
                 if margin < self._record_margin:
@@ -160,12 +187,13 @@ class MarketResolver:
 
     def _judge_threshold(self, bars, question, spec, cond: str) -> tuple[bool | None, float]:
         """bars: [(date, close)]。返回 (verdict, margin)；窗口未齐/数据缺失 → (None, 0)。"""
-        if not bars:
+        if not bars or not _valid_bars(bars):
             return None, 0.0
         lo, hi = self._window_dates(question)
-        dates = [d for d, _ in bars]
-        if max(dates) < hi:
-            return None, 0.0  # 窗口数据未齐 → 宽限内重试
+        if not any(d == hi for d, _ in bars):
+            return None, 0.0  # 截止后的 bar 不能证明窗口末交易日数据已齐
+        if spec.get("measurement") == "close":
+            lo = hi
         window = [c for d, c in bars if lo <= d <= hi]
         value = float(spec["value"])
         if not window or value <= 0:
@@ -197,7 +225,7 @@ class MarketResolver:
             try:
                 b_bars = self._fetch_kline(backup_provider, backup_sym)
                 b_verdict, _ = self._judge_record_high(b_bars, question)
-                if b_verdict is not None and b_verdict != verdict:
+                if b_verdict != verdict:
                     return None  # 双源分歧 → 降级人工（不猜）
             except Exception:
                 if margin < self._record_margin:
@@ -207,7 +235,7 @@ class MarketResolver:
     def _judge_record_high(self, bars, question) -> tuple[bool | None, float]:
         """bars: [(date, close)]。返回 (verdict, margin)；数据不足 → (None, 0)。"""
         lo, hi = self._window_dates(question)
-        if not bars:
+        if not bars or not _valid_bars(bars):
             return None, 0.0
         dates = [d for d, _ in bars]
         if max(dates) < hi:
@@ -239,7 +267,7 @@ class MarketResolver:
         if spec.get("sanity_exempt"):
             return True  # 免责（如新品/异常行情无昨收对标）
         prev = self._fetch_prev_close(provider, symbol)
-        if prev is None:
+        if not _valid_price(prev):
             return False  # 无昨收对照 → 无法兜底 → 降级
         return abs(price - prev) / max(prev, 1e-9) <= self._sanity
 

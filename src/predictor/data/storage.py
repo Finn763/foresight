@@ -3,11 +3,14 @@ Storage 是唯一数据访问入口，未来换 PG 时实现同接口即可。""
 
 import json
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 import duckdb
+
+from predictor.ops.cutover import require_scratch
 
 
 @dataclass
@@ -55,10 +58,36 @@ def _raw_from_model_runs(model_runs) -> float | None:
 
 class Storage:
     def __init__(self, db_path: str, *, read_only: bool = False):
+        self._resolved=Path(db_path).resolve() if db_path!=":memory:" else ":memory:"
+        self._read_only=read_only
         if db_path != ":memory:":
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = duckdb.connect(db_path, read_only=read_only)
+            if not read_only:
+                self.require_writable()
+                Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        # These isolated scratch ledgers perform small row-level writes. Creating a
+        # pool of as many threads as CPUs for every short-lived copy is unnecessary.
+        options = {"threads": 1} if db_path == ":memory:" else {}
+        self._conn = duckdb.connect(db_path, read_only=read_only, config=options)
         self._path = db_path
+
+    def require_writable(self):
+        """Recheck at each write, including connections opened before protocol activation."""
+        if self._read_only:
+            raise PermissionError("此连接为只读")
+        require_scratch(self._resolved)
+
+    @contextmanager
+    def write_batch(self):
+        """Commit a legacy issue and its evidence together after a final cutover check."""
+        self.require_writable()
+        self._conn.execute("BEGIN TRANSACTION")
+        try:
+            yield
+            self.require_writable()
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
 
     def close(self) -> None:
         self._conn.close()
@@ -69,6 +98,7 @@ class Storage:
         return self._path
 
     def create_schema(self) -> None:
+        self.require_writable()
         self._conn.execute("""
             CREATE SEQUENCE IF NOT EXISTS seq_questions START 1;
             CREATE SEQUENCE IF NOT EXISTS seq_predictions START 1;
@@ -315,6 +345,7 @@ class Storage:
         resolution_class: str | None = None,
         resolution_spec: dict | None = None,
     ) -> int:
+        self.require_writable()
         cur = self._conn.execute(
             "INSERT INTO questions (title, opens_at, closes_at, outcome_type, is_public, "
             "resolution_class, resolution_spec) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
@@ -359,11 +390,14 @@ class Storage:
     def resolve_question(
         self, question_id: int, outcome: bool, resolution_source: str, *, force_score: bool = False
     ) -> None:
-        self._conn.execute(
+        self.require_writable()
+        updated=self._conn.execute(
             "UPDATE questions SET outcome = ?, resolved_at = CURRENT_TIMESTAMP, "
-            "resolution_source = ? WHERE id = ?",
+            "resolution_source = ? WHERE id = ? AND outcome IS NULL",
             [outcome, resolution_source, question_id],
-        )
+        ).fetchone()
+        if not updated or updated[0]!=1:
+            return
         # 延迟归档（spec §5"延迟 >7 天 → 独立归档，不进技能桶"）：人工延迟揭晓的题
         # （resolved_at - closes_at > 7 天）不写 brier_score——题保留在库中但无战绩，
         # 天然不进技能桶（brier_by_horizon_bucket 只计 brier_score IS NOT NULL）。
@@ -383,17 +417,23 @@ class Storage:
         # 对外战绩：predict_round 先写臂 A 后写臂 B，一旦 P1 注册候选杠杆，最后一条
         # 恒是实验臂，不隔离会把实验臂当战绩污染 scoreboard，且配对 ΔBrier 地基缺失
         try:
-            self._conn.execute(
+            current=self._conn.execute(
+                "SELECT id FROM predictions WHERE question_id=? AND arm IN ('baseline','websearch') "
+                "ORDER BY created_at DESC,id DESC LIMIT 1",[question_id]).fetchone()
+            if not current:
+                return
+            self.require_writable()
+            changed=self._conn.execute(
                 "UPDATE predictions SET brier_score = (probability - ?) * (probability - ?) "
-                "WHERE id = (SELECT id FROM predictions WHERE question_id = ? "
-                "             AND brier_score IS NULL AND arm IN ('baseline', 'websearch') "
-                "             ORDER BY created_at DESC, id DESC LIMIT 1)",
-                [int(outcome), int(outcome), question_id],
-            )
+                "WHERE id=? AND brier_score IS NULL",
+                [int(outcome), int(outcome), current[0]],
+            ).fetchone()
+            if not changed or not changed[0]:
+                return
             rows = self._conn.execute(
                 "SELECT model_runs, brier_score FROM predictions "
-                "WHERE question_id = ? AND brier_score IS NOT NULL",
-                [question_id],
+                "WHERE id = ? AND brier_score IS NOT NULL",
+                [current[0]],
             ).fetchall()
             for mr_json, brier in rows:
                 try:
@@ -414,6 +454,8 @@ class Storage:
                         "last_updated = now()",
                         [mname, brier],
                     )
+        except PermissionError:
+            raise
         except Exception as e:
             # 计分段异常（如 model_runs JSON 损坏）→ 不向上抛：outcome 已落库（题已揭晓），
             # 抛异常会让揭晓轮崩溃且重跑时该题被跳过、brier 永久缺失；记日志暴露残缺，
@@ -444,6 +486,7 @@ class Storage:
         arm_group: int | None = None,
         raw_probability: float | None = None,
     ) -> int:
+        self.require_writable()
         if not evidence_ids:
             raise ValueError("evidence_ids 不能为空：预测必须可溯源")
         if not math.isfinite(probability):
@@ -451,18 +494,28 @@ class Storage:
         if raw_probability is not None and not math.isfinite(raw_probability):
             raise ValueError(f"raw_probability 非有限值: {raw_probability!r}")
         probability = max(0.01, min(0.99, probability))
+        # The DuckDB Python binder probes optional data-frame adapters for each
+        # scalar, even for a single row. Bind the record together, with a fixed
+        # schema and no interpolation of data into SQL.
+        values = json.dumps(
+            dict(
+                qid=question_id,
+                p=float(probability),
+                raw=float(raw_probability) if raw_probability is not None else None,
+                ids=json.dumps(evidence_ids),
+                runs=json.dumps(model_runs),
+                arm=arm,
+                group_id=arm_group,
+            )
+        )
         cur = self._conn.execute(
-            "INSERT INTO predictions (question_id, probability, raw_probability, evidence_ids, "
-            "model_runs, arm, arm_group) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
-            [
-                question_id,
-                probability,
-                raw_probability,
-                json.dumps(evidence_ids),
-                json.dumps(model_runs),
-                arm,
-                arm_group,
-            ],
+            """INSERT INTO predictions (question_id, probability, raw_probability, evidence_ids,
+                   model_runs, arm, arm_group)
+               SELECT unnest(json_transform_strict(?,
+                   '{"qid":"INTEGER","p":"DOUBLE","raw":"DOUBLE","ids":"VARCHAR",
+                     "runs":"VARCHAR","arm":"VARCHAR","group_id":"INTEGER"}'))
+               RETURNING id""",
+            [values],
         )
         return cur.fetchone()[0]
 
@@ -479,13 +532,24 @@ class Storage:
         published_at: datetime | None,
         fetched_at: datetime | None = None,
     ) -> int:
+        self.require_writable()
         # 空串会被唯一索引当成同一 URL，导致第二篇无链接文档被静默丢弃、引用错位；
         # 统一归一为 NULL（NULL 互异，不参与去重）。
         url = url or None
+        values = json.dumps(
+            dict(qid=question_id, source=source, url=url, title=title, content=content),
+            ensure_ascii=False,
+        )
+        # Retain native datetime binding, including timezone conversion.
         cur = self._conn.execute(
-            "INSERT OR IGNORE INTO source_documents (question_id, source, url, title, content, "
-            "published_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
-            [question_id, source, url, title, content, published_at, fetched_at or datetime.now()],
+            """INSERT OR IGNORE INTO source_documents
+                   (question_id, source, url, title, content, published_at, fetched_at)
+               SELECT doc.*, ?, ? FROM (
+                   SELECT json_transform_strict(?,
+                       '{"qid":"INTEGER","source":"VARCHAR","url":"VARCHAR",
+                         "title":"VARCHAR","content":"VARCHAR"}') AS doc
+               ) RETURNING id""",
+            [published_at, fetched_at or datetime.now(), values],
         )
         row = cur.fetchone()
         if row is not None:
@@ -562,6 +626,7 @@ class Storage:
     def set_resolution(
         self, question_id: int, resolution_class: str, resolution_spec: dict | None
     ) -> None:
+        self.require_writable()
         self._conn.execute(
             "UPDATE questions SET resolution_class = ?, resolution_spec = ? WHERE id = ?",
             [
@@ -580,6 +645,7 @@ class Storage:
         return json.loads(row[0])
 
     def log_evolution(self, event_type: str, detail: str) -> None:
+        self.require_writable()
         self._conn.execute(
             "INSERT INTO evolution_log (event_type, detail) VALUES (?, ?)", [event_type, detail]
         )

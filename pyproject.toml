@@ -7,8 +7,8 @@ packages = ["src/predictor"]
 
 [project]
 name = "predictor"
-version = "0.4.0"
-description = "Foresight prediction agent engine (Halawi pipeline + Brier track record)"
+version = "1.0.0"
+description = "Foresight private forecasting agent, evidence ledger and evaluation service"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "httpx",
@@ -18,13 +18,24 @@ dependencies = [
     "python-dotenv",
     "fastapi>=0.141.1",
     "uvicorn>=0.52.1",
+    "psycopg[binary]>=3.2,<4",
+    "tzdata>=2025.1",
+    "defusedxml>=0.7.1",
+    "xlrd>=2.0.2,<3",
 ]
 
 [project.scripts]
 foresight-engine = "predictor.cli:main"
+foresight-lab = "predictor.nextgen.cli:main"
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.17.1,<3",
     "pytest",
     "pytest-asyncio",
     "ruff",

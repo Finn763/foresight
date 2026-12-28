@@ -38,6 +38,26 @@ MIN_TIMEOUT_MS = 15 * 60 * 1000  # 任务要求：≥ 15 分钟
 # 25 条通道清单（与 BRIDGE_CONTRACT.channels 一一对应；改任何一侧先改这里）
 # key=工具名；值=(kind, backend, 参数白名单[(name, required)...], 静态超时ms 或 None, entry 或 None)
 EXPECTED_CHANNELS = {
+    "foresight": (
+        "write",  # 新协议单入口，按最高权限登记，读操作无需确认
+        "script",
+        [
+            ("action", True),
+            ("q", False),
+            ("question_id", False),
+            ("domain", False),
+            ("cohort", False),
+            ("horizon", False),
+            ("threshold", False),
+            ("driver_probability", False),
+            ("adapter", False),
+            ("days", False),
+            ("operator", False),
+            ("measurement", False),
+        ],
+        900_000,
+        "predictor.nextgen.cli ask --json",
+    ),
     "questions": ("read", "inline_json", [("status", False), ("q", False), ("limit", False)], 60_000, None),
     "question": ("read", "inline_json", [("qid", True)], 60_000, None),
     "leaderboard": ("read", "inline_json", [], 60_000, None),

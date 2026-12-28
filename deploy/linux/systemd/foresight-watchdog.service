@@ -1,0 +1,25 @@
+[Unit]
+Description=Foresight independent dependency, heartbeat and verifier checks
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/lib/foresight
+User=foresight
+Group=foresight
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal
+ReadWritePaths=-/var/lib/foresight/nextgen/alerts
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+TimeoutStartSec=90s
+ExecStart=/usr/bin/python3 -I -S -B -X utf8 /opt/foresight/monitor/scripts/watchdog.py --python /opt/foresight/current/.venv/bin/python --heartbeat /var/lib/foresight/nextgen/heartbeat.json --alert-dir /var/lib/foresight/nextgen/alerts --timeout 15 --max-age-seconds 1200 --max-success-age-seconds 10800 --json
+ExecStart=/usr/bin/python3 -I -S -B -X utf8 /opt/foresight/monitor/verify.py

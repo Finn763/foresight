@@ -1,121 +1,92 @@
-# Foresight — AI Event Probability Prediction Engine
+# Foresight
 
-[中文文档](README.zh-CN.md) | English
+English · [中文说明](README.zh-CN.md)
 
-Opinion/event probability prediction system: event in → probability + timeline + sourced report out. Brier-scored track record (local dashboard; public verification page planned).
+Foresight is a private forecasting agent. It follows events, asks which uncertainties merit research, reads source material and records competing hypotheses. Domain models produce probabilities. A separate verifier checks official evidence against frozen rules. The ledger records each issue, revision, refusal and result.
 
-Architecture = **pi-fork interactive agent shell** (`shell/pi`, renamed `@foresight/foresight-agent`) + **Python prediction engine** (`src/predictor`: Halawi-style RAG pipeline + multi-model ensemble + calibration + backtesting). The agent invokes the Python engine through an extension bridge (`.foresight/extensions/foresight-tools.ts`).
+**A forecast is a commitment at a point in time.** The system seals independent predictions before requesting any applicable market quote. Historical replay, legacy results, operational checks and strategy simulations have distinct purposes. The interface reports sample sizes and abstentions. It cannot establish a forecasting advantage before prospective observations meet the registered conditions.
 
-> Disclaimer: outputs are probabilistic estimates produced by statistical models and do **not** constitute investment, gambling, or any other decision advice. Prediction-market APIs are used only as internal priors.
+## Using an installed checkout
 
-## How it works
+Open PowerShell in the checkout, or use `open_foresight.bat` and `open_dashboard.bat`. The dashboard launcher discovers the private loopback port.
 
-![Foresight prediction engine architecture](docs/architecture.svg)
-
-[▶ Interactive version](https://finn763.github.io/foresight/architecture.html) (pan / zoom / theme switch / focus tracing) — generated with [Archify](https://github.com/tt-a1i/archify) (MIT, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md))
-
-## Highlights
-
-- **Prediction pipeline**: Halawi five-step (search-term generation → retrieval → relevance filtering → summarization → base-rate + prediction) + 5–12 model ensemble + order-preserving calibration layer
-- **Methods ranked by measured evidence**: RAG retrieval (+50%) > multi-model ensemble median > superforecaster prompting > probability extremization > market/crowd priors
-- **Resolution loop**: class A dual-source market-data comparison / class B LLM resolver (web_search evidence + dual-sampling agreement + confidence guardrail) / class C manual fallback; Brier scores and calibration curves update automatically as questions resolve
-- **Backtesting**: zero-shot on the public ForecastBench question bank (leak-safe benchmark; seed snapshots live in local `data/fb_seed/`, excluded from the public mirror)
-- **Question sourcing**: Polymarket Gamma API pipeline **plus an autonomous topic-selection engine** (`scripts/autopick.py`) — RSS aggregation (20 sources) → LLM screening & scoring → question drafting with verifiable resolution criteria → registry-based dedup → daily brief (`data/daily-brief.md`)
-- **Ops**: daily prediction/evolution rounds + health checks (queue-on-lock via `predictor.ops.lock.wait_acquire` instead of blind-fail retries); headless Windows schtasks orchestration via `scripts/run_silent.py`
-
-## Directory layout
-
-```
-foresight/
-├── shell/pi/            # pi coding-agent fork (MIT, upstream: earendil-works/pi)
-│   └── BRANDING.md      #   rebrand rationale & upstream-sync procedure
-├── src/predictor/       # Python engine (pipeline / calibration / resolution / backtest / web / ops)
-├── scripts/             # ops scripts (daily/evolve rounds, health check, web entry, autopick engine)
-├── tests/               # full pytest suite
-├── data/fb_seed/        # ForecastBench seed question snapshots (backtesting)
-├── .foresight/          # agent guardrails SYSTEM.md + tool extension foresight-tools.ts
-├── docs/                # technical docs (ForecastBench submission survey)
-└── pyproject.toml       # uv-managed Python dependencies (3.12+)
+```powershell
+.\foresight.ps1
+.\foresight.ps1 -p 'Which events are worth watching this week?' --json
+.\foresight.ps1 -p 'What evidence supports the unemployment forecast?'
+.\foresight.ps1 -p 'How well have the forecasts compared with the market?'
+.\open_dashboard.bat
 ```
 
-## Quick start
+The local interface is Chinese-first. Use `/quit` to leave the TUI. Read-only questions and counterfactuals do not rewrite history. A write requires confirmation in the TUI or a specific single-request `--allow predict`, `--allow discover` or `--allow research` grant. The project wrapper loads only the authorized tools and a local model profile. A global pi binary can have different permissions and providers.
 
-### 0. Quick install (npm, no Python or uv needed)
+If another private host runs the scheduler, you can [query its ledger from your own terminal](docs/pi-install-v2.md#从个人电脑读取常在线主机). Start an authenticated SSH tunnel, verify the ledger ID on that host and pass `--reader PORT/ID`. Inference stays on the client. This session cannot write to the host or fall back to a local database.
 
-```bash
-npm i -g foresight-agent
-foresight-engine "Will the Fed cut rates in September?" --closes 2026-09-17
+## New installation
+
+For a Windows x64 terminal, install Python 3.12 or 3.13, uv, Node.js 22.19+ and npm. The following commands build the project fork in a new, separate directory, download about 2.8 GB of model and CPU runtime files and initialize an empty SQLite ledger.
+
+```powershell
+python -I -X utf8 scripts/setup_pi.py --install 'D:\Apps\Foresight' --download-model
+python -I -X utf8 scripts/setup_pi.py --check 'D:\Apps\Foresight'
+& 'D:\Apps\Foresight\foresight.ps1'
 ```
 
-> The npm package ships the **Python engine CLI** under the command `foresight-engine`.
-> npm 0.3.1 (currently on the registry) still exposes it as `foresight`; the rename ships with 0.4.0.
-> The interactive agent shell (pi fork) is a separate install — see §2 below — and owns the bare `foresight` command.
+For the Windows resident host, add `--with-host` to the installation command. It leaves database selection to the owner so PostgreSQL can be initialized before the first cycle. See [installation and offline setup](docs/pi-install-v2.md) and the [operator guide](docs/operations-guide.md). A new installation does not import a live database or launch services.
 
-From 0.4.0, the npm installer fetches a prebuilt, self-contained binary for your platform (Windows x64, macOS x64/arm64, Linux x64) — the Python runtime and all dependencies are bundled inside, so no Python, uv, or package manager setup is required. To use your own API key, copy `.env.example` to `.env` and set `DEEPSEEK_API_KEY`, or set it as an environment variable.
+### Engine only
 
-### 1. Python engine
-
-```bash
-# Requires Python 3.12+ and uv
-uv sync
-uv run pytest            # full test suite
+```powershell
+uv sync --frozen
+$lab = '.\.venv\Scripts\foresight-lab.exe'
+& $lab --home 'data/example' init
+& $lab --home 'data/example' check
+& $lab --home 'data/example' report --cohort benchmark --horizon 7d
+& $lab demo
 ```
 
-Configuration: copy `.env.example` to `.env` and set `DEEPSEEK_API_KEY` (default LLM); optional `FRED_API_KEY` / `EIA_API_KEY` / `NEWSAPI_KEY` enhance data sources — sources degrade gracefully and are skipped when keys are absent.
+An explicit `--home` isolates the target from an inherited PostgreSQL URL. Omit the option to use a configured server. Live sources require network access and some require credentials such as `FRED_API_KEY`. Interactive inference requires the authenticated local runtime. Remote paid research requires separate explicit configuration. Unknown charges remain reserved until reconciled.
 
-Local dashboard:
+### Audit and recovery
 
-```bash
-python scripts/web_server.py                 # internal mode http://127.0.0.1:8765
-python scripts/web_server.py --mode public   # public scoreboard (internal APIs 404)
+```powershell
+$lab = '.\.venv\Scripts\foresight-lab.exe'
+& $lab health
+& $lab check
+& $lab audit
+& $lab research-check
+& $lab checkpoints --horizon 7d
+& $lab feasibility
+& $lab delivery
+& $lab connections
+& $lab triage
+& $lab maintenance
+& $lab report --cohort benchmark --horizon first
+& $lab report --cohort benchmark --horizon 7d --reference market
+& $lab backup
+& $lab export
+.venv/Scripts/python.exe -I -X utf8 scripts/verify_recovery.py
 ```
 
-Or double-click `open_dashboard.bat` (Windows): starts the server in a terminal
-window and opens the browser; closing the window stops the server. If port 8765
-is already serving, it just opens the browser.
-Frontend files live in `src/predictor/web/static/` (`index.html` + `app.js` +
-`style.css`, no build step). Internal mode exposes ops pages (health, logs,
-manual resolve); public mode serves the scoreboard only.
+A degraded health report exits nonzero. The recovery drill restores a backup into a separate target, verifies frozen inputs, and checks the payment lock. Always store a verified backup and its independent checksum before changing an installation. Never commit `.env`, the private runtime directory, backups or a live ledger.
 
-Command-line prediction:
+Use `checkpoints` to see which pending questions already have a timely, blind forecast and a matching baseline. The command reports the last eligible version at a fixed lead without attributing a score to an unresolved event. `connections` shows the evidence behind active relationships. `triage` groups review items by question and prioritizes unresolved disputes.
 
-```bash
-python scripts/predict_cli.py '{"question": "…", "closes": "2026-12-31"}'
+Use [feasibility](docs/feasibility-v2.md) to distinguish scored pairs, pending events, early disclosure risks, and the sample sizes implied by the registered test. The conditional examples do not estimate future performance. [Owner controls](docs/operations-guide.md#旧档核查进度和每月人工时间) record which legacy case versions you have reviewed and optionally track self-reported monthly maintenance time. These entries cannot change a label or score.
+
+## Engineering and evaluation
+
+- [Delivery report](docs/delivery-v2.md) and [architecture](docs/architecture-v2.md)
+- [Windows runtime](docs/runtime-v2.md), [private Linux host](docs/linux-v2.md), [recovery](docs/recovery-v2.md) and [metering](docs/metering-v2.md)
+- [Engines](docs/models-v2.md), [event discovery](docs/radar-v2.md), [hypotheses](docs/hypotheses-v2.md) and [verification](docs/resolution-v2.md)
+- [Preregistered evaluations](docs/science-v2.md), [independent review](docs/science-review.md) and [legacy audit](docs/legacy-v2.md)
+- [Rolling replay](docs/replay-v2.md), [additional series](docs/additional-replay-v2.md) and [ForecastBench](docs/forecastbench-v2.md)
+
+```powershell
+.venv/Scripts/python.exe -X utf8 -m pytest -o addopts="" -q -ra
+.venv/Scripts/ruff.exe check src scripts tests
+node shell/pi/node_modules/typescript/bin/tsc -p .foresight/extensions/tsconfig.json --pretty false
+node scripts/test_xss_helpers.js
 ```
 
-Autonomous topic selection (drafts 1–2 questions per day from today's news):
-
-```bash
-python scripts/autopick.py --dry-run         # full pipeline, no files written
-python scripts/autopick.py                   # run for real (idempotent per day)
-```
-
-TruthSet (frozen resolved questions + leak-controlled replay of the classic pipeline):
-
-```bash
-python scripts/truthset_build.py             # snapshot resolved questions → data/truthset/v1.jsonl
-python scripts/truthset_replay.py --limit 3  # replay from pred_date=closes-30d, prints one-line Brier JSON
-```
-
-### 2. foresight agent (interactive shell)
-
-```bash
-cd shell/pi
-npm install && npm run build
-cd packages/coding-agent && npm link    # global `foresight` command
-```
-
-Start `foresight` from the project root; its config directory is `.foresight/` (guardrails `SYSTEM.md`, tool extension `extensions/foresight-tools.ts`). The extension exposes `questions` / `leaderboard` / `predict` / `resolve` tools as thin wrappers around the Python engine (venv python + `-E -X utf8`; see the header comment in the extension file).
-
-Fork note: `shell/pi` is based on [earendil-works/pi](https://github.com/earendil-works/pi) (MIT License © Mario Zechner) v0.84.4, modified in three places in `package.json` (name/bin/piConfig) plus one extension-loader change (`fsCache:false`). See `shell/BRANDING.md`.
-
-## Docs
-
-| File | Purpose |
-|---|---|
-| `docs/forecastbench-submission-survey.md` | Survey of official ForecastBench submission channels |
-| `shell/BRANDING.md` | pi fork rebrand checklist & upstream-sync procedure |
-
-## License
-
-MIT. The `shell/pi` subdirectory follows its upstream MIT license (© Mario Zechner); the notice is kept in `shell/pi/LICENSE`.
+These tests exercise software contracts, including several simulations. Integration coverage requires a built local pi fork. This code is distributed under the MIT license. The upstream pi notice remains in [shell/pi/LICENSE](shell/pi/LICENSE). Models, third-party binaries and source data retain their respective licenses.

@@ -1,4 +1,4 @@
-"""B 类 LLM 揭晓器：DeepSeek Search 拉证据 → 双采样判定 + 四护栏。
+"""旧 B 类 LLM 辅助复核，所有输出仅供人工参考，禁止作为揭晓真值。
 
 2026-10 起搜索走独立接口 `/v1/tools/search`（见 `predictor.llm.evidence`）：旧的
 Responses API 服务端 web_search 已不再执行搜索，导致 100% 采样被
@@ -6,15 +6,16 @@ Responses API 服务端 web_search 已不再执行搜索，导致 100% 采样被
 instructions → Responses API 只做判定 → 引用必须落在本次检索结果 URL 内。
 
 判定依据 = 题目标题文本 + 检索证据（B spec 空壳 `{"class": "B"}` 无需回填）；与
-MarketResolver 同构接口，成功返回 3-tuple（extra 携带 confidence/citations，由
-auto_resolve 合并进 resolution_ok detail 供时间线审计）。
+MarketResolver 同构接口，成功返回 3-tuple（extra 携带 confidence/citations）。
 护栏：no_evidence（无搜索结果/无引用）/ low_confidence（任一采样 <0.7）/
 disagreement（双采样不一致）/ api_error（调用或解析失败）→ None + llm_resolve_failed
 事件（storage 为 None 时静默跳过，试点脚本用）。
 """
 
 import json
+import math
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from predictor.llm.client import LLMError
 from predictor.llm.evidence import search_evidence
@@ -34,8 +35,18 @@ _JUDGE_INSTRUCTIONS = (
 _CONFIDENCE_FLOOR = 0.7
 
 
+class LLMAdvice(NamedTuple):
+    """兼容原有只读复核脚本的解包方式，跨包装器保留建议类型。"""
+
+    proposed: bool
+    source: str
+    detail: dict
+
+
 class LLMResolver:
-    """client 注入（测试用 fake）；生产由 registry 惰性构造，storage 注入用于护栏日志。"""
+    """兼容旧审阅工具的三元组。storage 只用于护栏日志。"""
+
+    advisory_only = True
 
     def __init__(self, client, storage=None):
         self._client = client
@@ -68,7 +79,7 @@ class LLMResolver:
             return None
         conf = min(s1["confidence"], s2["confidence"])
         citations = sorted(set(s1["citations"]) | set(s2["citations"]))
-        return (bool(s1["outcome"]), "llm_websearch", {"confidence": conf, "citations": citations})
+        return LLMAdvice(s1["outcome"], "llm_websearch", {"confidence": conf, "citations": citations})
 
     def _judge(self, question, now) -> dict:
         evidence, urls = search_evidence(self._client, question.title, ori_question=question.title)
@@ -159,10 +170,13 @@ class LLMResolver:
         raw_outcome = verdict.get("outcome")
         if type(raw_outcome) is not bool:
             raise ValueError(f"outcome 非布尔: {raw_outcome!r}")  # 缺失/字符串/None 一律拒
-        try:
-            confidence = float(verdict.get("confidence"))
-        except (TypeError, ValueError):
-            raise ValueError(f"confidence 非法: {verdict.get('confidence')!r}")
+        confidence = verdict.get("confidence")
+        if (
+            type(confidence) not in (float, int)
+            or not math.isfinite(confidence)
+            or not 0 <= confidence <= 1
+        ):
+            raise ValueError("confidence 必须是 0 到 1 的有限数值")
         return {
             "outcome": raw_outcome,
             "confidence": confidence,

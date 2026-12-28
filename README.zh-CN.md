@@ -1,99 +1,101 @@
-# Foresight — AI 事件概率预测引擎
+# Foresight
 
-[English](README.md) | 中文
+[English](README.md) · 中文
 
-舆情/事件概率预测系统：输入事件 → 输出概率 + 时间线 + 可溯源报告，Brier 计分战绩（本地看板；公开验证页规划中）。
+Foresight 在本机或私有服务器持续追踪可核验的事件。pi 负责自然语言交互，研究 Agent 选题、读资料、查反例和提出假设。领域模型计算概率。独立核验模块只接受符合冻结规则的官方证据。每次预测都可以追溯到实际输入。
 
-架构 = **pi-fork 交互 agent 外壳**（`shell/pi`，改名 `@foresight/foresight-agent`）+ **Python 预测引擎**（`src/predictor`，Halawi 式 RAG 管线 + 多模型集成 + 校准 + 回测），agent 通过工具扩展桥（`.foresight/extensions/foresight-tools.ts`）调用 Python 引擎。
+**先看证据和样本量。** 前瞻评测从实际签发开始。历史回放、旧协议和演练各自隔离。未达到检验条件时，系统不会宣布领先，也不会把失败总结直接变成正式策略。
 
-> 免责声明：本项目输出为统计模型生成的概率估计，**不构成投资、博彩或任何决策建议**。预测市场 API 仅作内部先验参考。
+## 在已配置的 Windows 工作区使用
 
-## 工作原理
+在项目根打开 PowerShell，或双击 `open_foresight.bat` 和 `open_dashboard.bat`。看板只监听本机，启动器会查找已经确认的端口。
 
-![Foresight 预测引擎架构](docs/architecture.zh-CN.svg)
-
-[▶ 交互版](https://finn763.github.io/foresight/architecture.zh-CN.html)（平移 / 缩放 / 主题切换 / 焦点追踪）——由 [Archify](https://github.com/tt-a1i/archify) 生成（MIT，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
-
-## 技术要点
-
-- **预测管线**：Halawi 五步（搜索词生成 → 检索 → 相关性过滤 → 摘要 → 基准率+预测）+ 5–12 模型集成 + 保序校准层
-- **有效方法按证据强度**：RAG 检索（+50%）> 多模型集成取中位数 > 超级预测者提示词 > 概率极端化 > 市场/人群先验
-- **战绩闭环**：A 类双源行情比对 / B 类 LLM 揭晓器（web_search 证据 + 双采样一致 + 置信护栏）/ C 类人工兜底；Brier 分数与校准曲线随揭晓自动更新
-- **回测**：ForecastBench 公开题库零样本回测（防泄漏基准；种子快照在本地 `data/fb_seed/`，公开镜像不含）
-- **选题管线**：Polymarket Gamma API 拉活跃市场 → horizon 三档筛选 → LLM 译中文入题池；另有**自主选题引擎** `scripts/autopick.py`（RSS 聚合 20 源 → LLM 筛选打分 → 出题含可查证揭晓条件 → 注册表判重 → 每日简报）
-- **运维**：每日预测轮/揭晓轮/健康巡检三件套；健康巡检 `wait_acquire` 排队等锁（杜绝对撞失明）；Windows schtasks 无窗口编排见 `scripts/run_silent.py`
-
-## 目录结构
-
-```
-foresight/
-├── shell/pi/            # pi coding agent fork（MIT, upstream: earendil-works/pi）
-│   └── BRANDING.md      #   fork 改名原理与上游同步方式（见 shell/BRANDING.md）
-├── src/predictor/       # Python 预测引擎（管线/校准/揭晓/回测/web/ops）
-├── scripts/             # 运维脚本（daily/evolve 轮、健康自检、web 入口、autopick 自主选题）
-├── tests/               # 全量单测（pytest）
-├── data/fb_seed/        # ForecastBench 种子题库快照（回测用）
-├── .foresight/          # agent 人格护栏 SYSTEM.md + 工具扩展 foresight-tools.ts
-├── docs/                # 技术文档（ForecastBench 提交渠道调研）
-└── pyproject.toml       # uv 管理的 Python 依赖（3.12+）
+```powershell
+.\foresight.ps1
+.\foresight.ps1 -p '最近有什么值得关注的事件？' --json
+.\foresight.ps1 -p '美国失业率的判断依据是什么？'
+.\foresight.ps1 -p '如果美国失业率这道题的关键假设有八成概率成立，会怎样？'
+.\foresight.ps1 -p '和同期市场相比有优势吗？'
+.\open_dashboard.bat
 ```
 
-## 快速开始
+输入 `/quit` 退出。查询和情景试算不改历史。终端只允许通过 Foresight 工具读数据或发起明确授权的业务动作。实际建题和复查在交互时逐次确认。单次写入使用 `--allow predict`、`--allow discover` 或 `--allow research`。旧版全局 npm 入口不负责加载本机隔离配置。
 
-### 1. Python 引擎
+常在线主机和个人电脑可以分开使用。通过已有的 SSH 私有隧道，核对主机账本标识后，用 `--reader PORT/ID` [从个人电脑只读查询](docs/pi-install-v2.md#从个人电脑读取常在线主机)。对话模型留在个人电脑，外部账本会话禁止写入。断线不会静默切换到本地空库。
 
-```bash
-# 需要 Python 3.12+ 与 uv
-uv sync
-uv run pytest            # 全量单测
+## 从完整源码安装
+
+个人终端需要 64 位 Python 3.12 或 3.13、uv、Node.js 22.19 以上和 npm。在全新目录构建项目内的 pi，并选择已下载的模型包或按需下载。终端对话只连接经认证的本机模型。没有本机模型时，Python 引擎仍可做统计分析。
+
+```powershell
+python -I -X utf8 scripts/setup_pi.py --install 'D:\应用\Foresight' --download-model
+python -I -X utf8 scripts/setup_pi.py --check 'D:\应用\Foresight'
+& 'D:\应用\Foresight\foresight.ps1'
 ```
 
-配置：复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`（默认 LLM）；可选 `FRED_API_KEY` / `EIA_API_KEY` / `NEWSAPI_KEY` 增强数据源，无 key 时对应源自动降级跳过。
+上例会下载约 2.8 GB 的本地推理文件。独立终端安装使用空 SQLite 账本。安装 Windows 常驻宿主时，在安装命令中加 `--with-host`，安装后先初始化专用 PostgreSQL 再启动业务。完全离线安装、双实例隔离与首次启动见[终端安装](docs/pi-install-v2.md)和[部署手册](docs/operations-guide.md)。新安装不会自动接管已有在线库。
 
-本地 dashboard：
+### 仅运行引擎
 
-```bash
-python scripts/web_server.py                 # 内部模式 http://127.0.0.1:8765
-python scripts/web_server.py --mode public   # 对外战绩榜（内部 API 一律 404）
+```powershell
+uv sync --frozen
+$lab = '.\.venv\Scripts\foresight-lab.exe'
+& $lab --home 'data/example' init
+& $lab --home 'data/example' check
+& $lab --home 'data/example' report --cohort benchmark --horizon 7d
+& $lab demo
 ```
 
-或双击 `open_dashboard.bat`（Windows）：弹终端窗口启动服务并自动打开浏览器，
-关闭窗口即停服；若 8765 端口已有服务则只打开浏览器。
-前端文件在 `src/predictor/web/static/`（`index.html` + `app.js` + `style.css`，
-无构建步骤）。内部模式含运维页（健康检查、系统日志、人工揭晓），对外模式仅战绩榜。
+`--home` 选择独立目录，忽略外部注入的 PostgreSQL 地址。使用现有 PostgreSQL 配置时省略该参数。新库没有成绩，`demo` 只演练实验决策，不往账本写任何样本。真实采集需要联网及相应的官方数据访问条件。FRED/ALFRED 需要已有的 `FRED_API_KEY`。
 
-命令行预测：
+## 查询、验证与恢复
 
-```bash
-python scripts/predict_cli.py '{"question": "…", "closes": "2026-12-31"}'
+```powershell
+$lab = '.\.venv\Scripts\foresight-lab.exe'
+& $lab health
+& $lab check
+& $lab audit
+& $lab research-check
+& $lab checkpoints --horizon 7d
+& $lab feasibility
+& $lab delivery
+& $lab connections
+& $lab triage
+& $lab maintenance
+& $lab challengers
+& $lab reviews
+& $lab report --cohort benchmark --horizon first
+& $lab report --cohort benchmark --horizon 7d --reference market
+& $lab backup
+& $lab export
+.venv/Scripts/python.exe -I -X utf8 scripts/verify_recovery.py
 ```
 
-自主选题（每天从当日新闻出 1–2 道题）：
+健康检查在降级时返回非零码并提供原因。数据库和证据校验使用 `check`。备份包在本地重建校验后才发布。恢复必须写入独立空目录，所有恢复目标在费用对账前暂停付费请求。历史回放只对当前能验证的公开资料作描述性比较。
 
-```bash
-python scripts/autopick.py --dry-run   # 全流程试跑，不落盘
-python scripts/autopick.py             # 正式跑（按日幂等）
-```
+用 `checkpoints` 查看未决题是否已按时签发，`connections` 查看关联依据，`triage` 查看最需要人工核对的问题。未决题没有成绩。已过的提前量不补发。
 
-### 2. foresight agent（交互外壳）
+用 `feasibility` 查看真实的七天配对数、提前观测风险和不同改善幅度所需的事件数。用 `legacy-review` 查看旧档核查进度。用 `maintenance` 查询本月自报的人工时间，未填报时显示未知。详见[所有者操作](docs/operations-guide.md#旧档核查进度和每月人工时间)。
 
-```bash
-cd shell/pi
-npm install && npm run build
-cd packages/coding-agent && npm link    # 全局命令 foresight
-```
-
-在项目根目录启动 `foresight`，配置目录为 `.foresight/`（人格护栏 `SYSTEM.md`、工具扩展 `extensions/foresight-tools.ts`）。扩展提供 questions / leaderboard / predict / resolve 等工具，薄壳调用 Python 引擎（venv python + `-E -X utf8`，详见扩展文件头注释）。
-
-fork 说明：本仓库 `shell/pi` 基于 [earendil-works/pi](https://github.com/earendil-works/pi)（MIT License © Mario Zechner）v0.84.1，仅改 package.json 三处（name/bin/piConfig）+ 扩展加载器一处 `fsCache:false`，详见 `shell/BRANDING.md`。
-
-## 文档地图
-
-| 文件 | 用途 |
+| 想了解什么 | 文档 |
 |---|---|
-| `docs/forecastbench-submission-survey.md` | ForecastBench 官方提交渠道调研 |
-| `shell/BRANDING.md` | pi fork 的品牌化改动清单与上游同步流程 |
+| 当前部署、验收和已知限制 | [交付报告](docs/delivery-v2.md) |
+| 事件、证据和代码边界 | [系统架构](docs/architecture-v2.md) |
+| 值守、费用、故障与回退 | [操作手册](docs/operations-guide.md) · [恢复](docs/recovery-v2.md) · [计费](docs/metering-v2.md) |
+| 模型、题源与时间口径 | [方法](docs/models-v2.md) · [发现](docs/radar-v2.md) · [核验](docs/resolution-v2.md) · [假设](docs/hypotheses-v2.md) |
+| 供应与交期 | [铁路货运时效](docs/rail-v2.md) · [原油到货](docs/transport-v2.md) · [天然气区域假设](docs/energy-conditions-v2.md) |
+| 统计检验和策略进化 | [评测协议](docs/science-v2.md) · [七天样本与时钟](docs/feasibility-v2.md) · [独立审查](docs/science-review.md) |
+| 可核查的提前量 | [未来周软件交付观察](docs/delivery-model-v2.md) · [计分时钟](docs/metric-clocks-v2.md) |
+| 历史资料和前瞻数据的区别 | [旧库审计](docs/legacy-v2.md) · [沿用跟踪](docs/carry-v2.md) · [主回放](docs/replay-v2.md) · [补充回放](docs/additional-replay-v2.md) · [ForecastBench](docs/forecastbench-v2.md) |
+| 平台和安装 | [Windows](docs/runtime-v2.md) · [Linux 私有部署](docs/linux-v2.md) · [pi 交互](docs/pi-v2.md) |
 
-## License
+## 开发验证
 
-MIT。`shell/pi` 子目录遵循其上游 MIT 许可（© Mario Zechner），版权声明保留于 `shell/pi/LICENSE`。
+```powershell
+.venv/Scripts/python.exe -X utf8 -m pytest -o addopts="" -q -ra
+.venv/Scripts/ruff.exe check src scripts tests
+node shell/pi/node_modules/typescript/bin/tsc -p .foresight/extensions/tsconfig.json --pretty false
+node scripts/test_xss_helpers.js
+```
+
+测试数据和模型伪响应只验证软件行为。集成测试需要已构建的 pi。不要将真实账本、备份、用户名、密钥或私有网络地址提交到仓库。源代码使用 MIT 许可证，pi 的上游声明保留于 [shell/pi/LICENSE](shell/pi/LICENSE)。官方档案、模型和第三方程序遵守各自的许可。

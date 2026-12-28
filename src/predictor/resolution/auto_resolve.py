@@ -4,20 +4,20 @@ import json
 from datetime import datetime, timedelta
 
 from predictor.calibration.calibrate import refresh_from_storage
+from predictor.resolution.llm_resolver import LLMAdvice
 from predictor.resolution.registry import get_resolver
 
 
 def auto_resolve(storage, now: datetime | None = None) -> dict:
-    """扫描 outcome IS NULL AND closes_at <= now 的题，A/B 类走 resolver，其余记 pending。
+    """扫描到期旧题。自动揭晓只使用确定性判定器，模型建议留待复核。
 
     返回 {"resolved": n, "degraded": n, "pending": n}：
     - resolved: 判定成功并回填（含 evolution_log.resolution_ok，3-tuple extra 合并进 detail）
     - degraded: resolver 无法判定 / resolver 内部抛异常 / resolution_spec JSON 损坏 →
       记录 resolution_failed（异常路径含异常类型与消息）
-    - pending:  无 spec 或 class C（人工）或 B 类 client 构造失败（get_resolver → None）
+    - pending:  无 spec、人工题、市场题、LLM 建议及没有判定器的题
 
-    本轮 resolved > 0 时尾部刷新校准器（data/calibrator.json）：16:30 自动揭晓是每日
-    最大宗揭晓路径，人工路径（scripts/resolve.py）已有此步；刷新失败只降级记日志。
+    本轮 resolved > 0 且历史集不含已知未核验标签时才触发旧校准器刷新。
     """
     now = now or datetime.now()
     stats = {"resolved": 0, "degraded": 0, "pending": 0}
@@ -32,13 +32,11 @@ def auto_resolve(storage, now: datetime | None = None) -> dict:
                 json.dumps({"qid": q.id, "detail": f"spec broken: {e}"}, ensure_ascii=False),
             )
             continue
-        if q_spec is None or q_spec.get("class") == "C":
+        if not isinstance(q_spec, dict) or q_spec.get("class") == "C":
             stats["pending"] += 1  # C 类人工揭晓
             continue
         if q_spec.get("source") == "polymarket":
-            # Polymarket 题由 scripts/pm_resolve.py 混合揭晓（市场决议优先 + 独占窗口
-            # + LLM 兜底）；16:30 轮显式跳过并记日志，防未来给 spec 补 class 后被
-            # 本轮的 LLMResolver 在独占窗口内抢先揭晓、永久屏蔽市场决议
+            # 市场题的终局核验仅由 scripts/pm_resolve.py 处理。
             storage.log_evolution(
                 "resolution_skipped_polymarket",
                 json.dumps(
@@ -53,12 +51,24 @@ def auto_resolve(storage, now: datetime | None = None) -> dict:
             stats["pending"] += 1
             continue
         resolver = get_resolver(q_spec.get("class"), storage)
-        if resolver is None:
-            stats["pending"] += 1  # C 类人工 / B 类 client 构造失败
+        if resolver is None or getattr(resolver, "advisory_only", False):
+            stats["pending"] += 1
             continue
         resolve_error: str | None = None
         try:
             outcome = resolver.resolve(q, q_spec, now)
+            if isinstance(outcome, LLMAdvice):
+                stats["pending"] += 1
+                continue
+            if outcome is not None and (
+                not isinstance(outcome, tuple)
+                or len(outcome) not in (2, 3)
+                or type(outcome[0]) is not bool
+                or not isinstance(outcome[1], str)
+                or not outcome[1].strip()
+                or (len(outcome) == 3 and not isinstance(outcome[2], dict))
+            ):
+                raise ValueError("旧判定器返回了无效的结果或来源")
         except Exception as e:
             # resolver 内部异常 ≠ 业务性 None：记录异常类型/消息（CC §2.7③），
             # 与其它路径 resolution_failed 日志口径一致；整轮继续不 crash
@@ -115,11 +125,24 @@ def auto_resolve(storage, now: datetime | None = None) -> dict:
                 "resolution_failed", json.dumps({"qid": q.id, "detail": detail}, ensure_ascii=False)
             )
     if stats["resolved"] > 0:
-        # 校准闭环（CC §2.4）：16:30 自动揭晓是每日最大宗揭晓路径，回填后必须
-        # 重新 fit 并落盘 data/calibrator.json（人工路径 scripts/resolve.py 已有此步，
-        # 自动路径此前缺失——跨过 30 样本后生产 websearch 概率将用陈旧校准器）。
-        # 刷新失败只降级记日志，不阻塞本轮结果（样本不足时静默返回 False，不写盘）。
+        # 旧 calibration_pairs 不带来源，无法在拟合后剔除高危样本。
+        # 必须在调用前检查历史集，避免新 A 类结果触发全量污染数据重训。
         try:
+            contaminated = storage._conn.execute(
+                """SELECT EXISTS(
+                    SELECT 1 FROM questions WHERE outcome IS NOT NULL AND (
+                        lower(trim(resolution_source)) LIKE 'llm%'
+                        OR lower(trim(resolution_source)) LIKE 'polymarket%'
+                        OR json_extract_string(resolution_spec, '$.source') = 'polymarket'
+                    )
+                )"""
+            ).fetchone()[0]
+            if contaminated:
+                storage.log_evolution(
+                    "calibrator_refresh_skipped",
+                    json.dumps({"detail": "旧标签含模型建议或市场题，禁止混合重训"}, ensure_ascii=False),
+                )
+                return stats
             refresh_from_storage(storage)
         except Exception as e:
             storage.log_evolution(

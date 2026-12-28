@@ -1,0 +1,13 @@
+# These files have CRLF in the existing Git index. Keep the original line endings
+# and check spaces before the line terminator, including spaces before a CR.
+scripts/daily.py                           whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+scripts/evolve.py                          whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+scripts/health_check.py                    whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/predictor/data/storage.py              whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/predictor/llm/client.py                whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/predictor/ops/health.py                whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/predictor/ops/probes.py                whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/predictor/resolution/llm_resolver.py   whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/predictor/resolution/market_resolver.py whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/predictor/web/server.py                whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/predictor/websearch_predictor.py       whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

@@ -13,7 +13,7 @@ import json
 import os
 import statistics
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from typing import Any
 
@@ -218,17 +218,19 @@ def fetch_series(
 
 
 # ---- 轮级日粒度缓存 + 并发拉取（CC §4.1 修复，2026-08-27）----
-# 缓存 key 取日期粒度而非精确 now：daily/evolve 同轮内每题 now 仅秒级差异、
-# 结果完全相同，同一自然日只需真实拉取一次；跨日自动失效。
-_series_cache: dict[str, dict[str, list[dict[str, Any]]]] = {}
+# FRED / EIA 按请求日期截断，Yahoo 排除 UTC 当日。禁止较晚的 UTC 日线流入较早截面。
+_SeriesMap = dict[str, list[dict[str, Any]]]
+_series_cache: dict[tuple[str, str], _SeriesMap] = {}
+_pending: dict[tuple[str, str], Future[_SeriesMap]] = {}
 _series_cache_lock = threading.Lock()
 
 
 def cache_clear() -> None:
     """清空 fetch_series_map 的轮级缓存（测试隔离 / 长时间驻留进程维护用）。"""
-    global _series_cache
     with _series_cache_lock:
-        _series_cache = {}
+        _series_cache.clear()
+        # In-flight callers still get their result. The old round no longer owns a cache slot.
+        _pending.clear()
 
 
 def _fetch_one(key: str, cfg: dict[str, Any], end_ts: int, end_str: str) -> list[dict[str, Any]]:
@@ -240,42 +242,75 @@ def _fetch_one(key: str, cfg: dict[str, Any], end_ts: int, end_str: str) -> list
     return fetch_series(cfg["symbol"], end_ts=end_ts)
 
 
-def fetch_series_map(now: datetime | None = None) -> dict[str, list[dict[str, Any]]]:
-    """拉全部序列，只保留 ≤ now 的数据（防泄漏）。失败序列留空。
-
-    性能（CC §4.1 修复）：
-    - 10 序列用 ThreadPoolExecutor 并发拉取（原串行 ~20.4s → 与最慢单序列相当）；
-    - 缓存 key = now 的日期（非精确时刻）：同一天内后续调用零网络直接命中，
-      跨日自动失效；拉取失败（任一序列抛异常，或全部序列为空）不写缓存，
-      下次调用自动重试。cache_clear() 手动清缓存。
-    """
-    if os.environ.get("FORESIGHT_OFFLINE") == "1":
-        return {}  # 测试/CI 隔离：禁止真实行情网络（Yahoo/FRED/EIA）
-    now = now or datetime.now()
-    cache_key = now.date().isoformat()
-    with _series_cache_lock:
-        cached = _series_cache.get(cache_key)
-    if cached is not None:
+def _load_series(cached: _SeriesMap, end_ts: int, end_str: str) -> _SeriesMap:
+    out = cached.copy()
+    missing = [key for key in SERIES if not out.get(key)]
+    if not missing:
         return cached
-    end_ts = _to_ts(now)
-    end_str = now.strftime("%Y-%m-%d")
-    out: dict[str, list[dict[str, Any]]] = {}
-    failed = 0
-    with ThreadPoolExecutor(max_workers=len(SERIES)) as ex:
-        futures = {
-            ex.submit(_fetch_one, key, cfg, end_ts, end_str): key for key, cfg in SERIES.items()
-        }
+    ready = threading.Event()
+
+    def fetch(key):
+        ready.wait()
+        return _fetch_one(key, SERIES[key], end_ts, end_str)
+
+    with ThreadPoolExecutor(max_workers=len(missing)) as ex:
+        try:
+            futures = {ex.submit(fetch, key): key for key in missing}
+        finally:
+            # A slow thread launch must not serialize requests. Release any
+            # workers already waiting even if creation of another thread fails.
+            ready.set()
         for fut in as_completed(futures):
             key = futures[fut]
             try:
                 out[key] = fut.result()
             except Exception:
-                out[key] = []  # 单序列失败不拖垮整体（保留原降级语义）
-                failed += 1
-    if failed == 0 and any(out.values()):
-        with _series_cache_lock:
-            _series_cache.setdefault(cache_key, out)
+                out[key] = []
     return out
+
+
+def fetch_series_map(now: datetime | None = None) -> _SeriesMap:
+    """同一截止日的调用共享一轮抓取。只复用成功序列，失败项在下次调用重试。"""
+    if os.environ.get("FORESIGHT_OFFLINE", "").strip().casefold() in ("1", "true", "yes", "on"):
+        return {}
+    now = now or datetime.now()
+    end_ts = _to_ts(now)
+    end_str = now.date().isoformat()
+    cache_key = (end_str, datetime.fromtimestamp(end_ts, UTC).date().isoformat())
+    with _series_cache_lock:
+        cached = _series_cache.get(cache_key, {})
+        if not cached:
+            # Keep the established local-day cache when the first read was
+            # earlier. A later request can reuse that conservative prefix.
+            earlier = max(
+                (k for k in _series_cache if k[0] == end_str and k[1] < cache_key[1]),
+                default=None,
+            )
+            if earlier is not None:
+                cached = _series_cache[earlier]
+        if cached and all(cached.get(key) for key in SERIES):
+            return cached
+        current = _pending.get(cache_key)
+        if current is None:
+            owned = Future()
+            _pending[cache_key] = owned
+    if current is not None:
+        return current.result()
+    try:
+        result = _load_series(cached, end_ts, end_str)
+    except BaseException as exc:
+        owned.set_exception(exc)
+        raise
+    else:
+        with _series_cache_lock:
+            if _pending.get(cache_key) is owned and any(result.values()):
+                _series_cache[cache_key] = result
+        owned.set_result(result)
+        return result
+    finally:
+        with _series_cache_lock:
+            if _pending.get(cache_key) is owned:
+                del _pending[cache_key]
 
 
 def _fmt(x: float, digits: int = 2) -> str:

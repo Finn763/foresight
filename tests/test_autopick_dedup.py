@@ -24,7 +24,8 @@ def test_load_registry_indexes(tmp_path):
     _write_reg(reg_path, [
         {"event_key": "fed-cut", "title": "美联储会在 9 月降息吗", "news_url": "https://x/1"},
     ])
-    reg_path.open("a", encoding="utf-8").write("not-json\n")
+    with reg_path.open("a", encoding="utf-8") as out:
+        out.write("not-json\n")
     reg = autopick.load_registry(reg_path)
     assert list(reg["by_key"]) == ["fed-cut"]
     assert "美联储会在9月降息吗" in reg["by_title"]  # norm_title 去空格标点

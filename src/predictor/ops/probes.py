@@ -12,10 +12,11 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 
 from predictor.config import Settings
-from predictor.llm.client import LLMClient
+from predictor.llm.client import LLMClient as LegacyClient
+from predictor.llm.client import require_legacy_network
 from predictor.resolution.quotes import fetch_close
 
 _TTL = 300.0
@@ -27,7 +28,9 @@ _lock = threading.Lock()
 def get_probes() -> dict:
     """读缓存；过期/未检测 → 各探测 None（前端提示「尚未检测」）。"""
     fresh = bool(_cache.get("ts")) and time.time() - _cache["ts"] < _TTL
-    return {k: _cache.get(k) if fresh else None for k in ("quotes", "llm", "scheduler", "checked_at")} | {"refreshing": _refreshing}
+    return {
+        k: _cache.get(k) if fresh else None for k in ("quotes", "llm", "scheduler", "checked_at")
+    } | {"refreshing": _refreshing}
 
 
 def refresh_probes() -> None:
@@ -47,7 +50,7 @@ def refresh_probes() -> None:
                 "quotes": quotes,
                 "llm": llm,
                 "scheduler": scheduler,
-                "checked_at": datetime.now().isoformat(timespec="seconds"),
+                "checked_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 "ts": time.time(),
             }
         )
@@ -68,6 +71,15 @@ def _probe_quotes() -> dict:
     return {"ok": all(out.values()), "detail": json.dumps(out, ensure_ascii=False)}
 
 
+def _configured_llm() -> LegacyClient:
+    require_legacy_network()
+    return LegacyClient(**Settings().llm_client_kwargs)
+
+
+# 沿用可替换的探针工厂，注入的离线探针无需读取项目配置。
+LLMClient = _configured_llm
+
+
 def _probe_llm() -> dict:
     """同时探测 chat 与搜索接口。
 
@@ -75,21 +87,29 @@ def _probe_llm() -> dict:
     """
     out: dict = {}
     try:
-        s = Settings()
-        client = LLMClient(**s.llm_client_kwargs)
+        client = LLMClient()
+    except PermissionError:
+        return {"ok": False, "detail": "新协议已启用，旧模型探测已停用"}
     except Exception as e:
-        return {"ok": False, "detail": f"client init: {type(e).__name__}: {str(e)[:120]}"}
+        return {"ok": False, "detail": f"客户端初始化失败（{type(e).__name__}）"}
     try:
-        client.chat(None, [{"role": "user", "content": "回复 pong"}], max_tokens=512)
-        out["chat"] = True
+        answer = client.chat(None, [{"role": "user", "content": "回复 pong"}], max_tokens=512)
+        out["chat"] = isinstance(answer, str) and bool(answer.strip())
     except Exception as e:
-        out["chat"] = f"{type(e).__name__}: {str(e)[:120]}"
+        out["chat"] = f"chat down ({type(e).__name__})"
     try:
         results = client.search("OpenAI 最新消息", count=1)
-        out["search"] = len(results) > 0
+        out["search"] = any(
+            isinstance(hit, dict)
+            and any(
+                isinstance(hit.get(key), str) and hit[key].strip()
+                for key in ("title", "url", "summary")
+            )
+            for hit in results
+        )
         out["search_n"] = len(results)
     except Exception as e:
-        out["search"] = f"{type(e).__name__}: {str(e)[:120]}"
+        out["search"] = f"search down ({type(e).__name__})"
     ok = out.get("chat") is True and out.get("search") is True
     return {"ok": ok, "detail": json.dumps(out, ensure_ascii=False)}
 
@@ -118,7 +138,12 @@ def _probe_scheduler() -> dict:
         r = subprocess.run(
             ["schtasks", "/query", "/fo", "csv", "/v"], capture_output=True, timeout=20
         )
-        text = r.stdout.decode("gbk", errors="replace")
+        if getattr(r, "returncode", 0):
+            raise ValueError(f"schtasks 退出码 {r.returncode}")
+        try:
+            text = r.stdout.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = r.stdout.decode("gbk", errors="replace")
         if not text.strip():
             raise ValueError("empty schtasks output")
         reader = csv.DictReader(io.StringIO(text))
@@ -130,29 +155,44 @@ def _probe_scheduler() -> dict:
         disabled = []
         matched = 0
         for row in reader:
-            name = (row.get("任务名") or row.get("TaskName") or "").strip().strip('"').lstrip("\\").lower()
+            name = (
+                (row.get("任务名") or row.get("TaskName") or "")
+                .strip()
+                .strip('"')
+                .lstrip("\\")
+                .lower()
+            )
             if not any(name.startswith(t) for t in _TASKS):
                 continue
             matched += 1
-            status = (row.get("计划任务状态") or row.get("Scheduled Task State") or row.get("状态") or row.get("Status") or row.get("模式") or "").strip()
+            status = (
+                row.get("计划任务状态")
+                or row.get("Scheduled Task State")
+                or row.get("状态")
+                or row.get("Status")
+                or row.get("模式")
+                or ""
+            ).strip()
             result_raw = (row.get("上次结果") or row.get("Last Result") or "").strip()
             if status.lower() in ("disabled", "已禁用"):
                 disabled.append(name)
             else:
                 try:
-                    result = int(result_raw.strip('"'))
+                    value = result_raw.strip('"')
+                    result = int(value, 16 if value.lower().startswith("0x") else 10)
                 except ValueError:
-                    result = None
+                    problems.append(f"{name} 上次结果无法解析")
+                    continue
                 if result == 267011:
                     problems.append(f"{name} 从未运行过")
                 elif result in (267008, 267009):
                     # READY/RUNNING（0x41300/0x41301）：自检任务自身正在运行时
                     # LastResult=267009，不能当失败告警（实测 09:35 自检假阳性）。
                     continue
-                elif result not in (None, 0):
+                elif result != 0:
                     # health/health-pm 以「退出码 1 = 发现了告警」为设计（写盘+toast），
                     # 不是任务自身失败；否则每次告警都会把自检任务自己再报一遍（自引用环）。
-                    if name.startswith("foresight-health"):
+                    if result == 1 and name.startswith("foresight-health"):
                         continue
                     problems.append(f"{name} 上次结果={result}")
         # 若所有行均未匹配到 _TASKS 且无 disabled/problems，视为解析失败？但测试用例中小表头只有 4 列也需命中
@@ -162,7 +202,10 @@ def _probe_scheduler() -> dict:
         if not needed:
             raise ValueError("columns not found")
         # similarly require status/result column presence when platform is win32; 旧逻辑要求三列同时存在
-        has_status = any(k in reader.fieldnames for k in ("计划任务状态", "Scheduled Task State", "状态", "Status", "模式"))
+        has_status = any(
+            k in reader.fieldnames
+            for k in ("计划任务状态", "Scheduled Task State", "状态", "Status", "模式")
+        )
         has_result = any(k in reader.fieldnames for k in ("上次结果", "Last Result"))
         if not (has_status and has_result):
             raise ValueError("columns not found")

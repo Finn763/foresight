@@ -5,30 +5,79 @@ web_search 工具不再真正执行（output 无 web_search_call）——护栏�
 「搜索 → 证据块 + 可引用 URL 集」这一层收在一处，两条链路（预测 / 揭晓）共用。
 """
 
+from dataclasses import dataclass
+from datetime import datetime
 
-def evidence_block(results: list[dict], *, limit: int = 8) -> tuple[str, list[str]]:
-    """把 search results 渲染成给模型读的证据块，并返回可引用 URL 集（护栏白名单）。"""
+from predictor.ops.legacy import db_time
+
+
+@dataclass(frozen=True)
+class SearchDocument:
+    url: str
+    title: str
+    source: str
+    content: str
+    published_at: datetime | None
+
+
+def _text(result: dict, *keys: str) -> str:
+    for key in keys:
+        value = result.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _publication(result: dict) -> tuple[str, datetime | None]:
+    for key in ("published_at", "date"):
+        value = _text(result, key)
+        if value:
+            try:
+                return value, db_time(datetime.fromisoformat(value))
+            except (ValueError, OverflowError):
+                continue
+    return "", None
+
+
+def evidence_documents(
+    results: list[dict], *, limit: int = 8
+) -> tuple[str, dict[str, SearchDocument]]:
+    """同一份截断后的正文用于提示和入库，每个 URL 只展示一个明确的版本。"""
     chunks: list[str] = []
-    urls: list[str] = []
+    docs: dict[str, SearchDocument] = {}
     for r in results[:limit]:
         if not isinstance(r, dict):
             continue
-        u = r.get("url")
-        if not isinstance(u, str) or not u:
+        url = _text(r, "url")
+        body = _text(r, "summary", "snippet", "content")[:900]
+        if not url or not body or url in docs:
             continue
-        urls.append(u)
+        date, published_at = _publication(r)
+        doc = SearchDocument(
+            url=url,
+            title=_text(r, "title") or url,
+            source=_text(r, "site_name", "source") or "llm_websearch",
+            content=body,
+            published_at=published_at,
+        )
+        docs[url] = doc
         meta = [
-            str(r.get("site_name") or ""),
-            str(r.get("date") or "")[:10],
+            doc.source,
+            date,
             f"authority={r.get('authority')}" if r.get("authority") is not None else "",
         ]
-        body = str(r.get("summary") or r.get("snippet") or r.get("content") or "")[:900]
         chunks.append(
-            f"### {r.get('title') or u}\nURL: {u}\n{' · '.join(m for m in meta if m)}\n{body}"
+            f"### {doc.title}\nURL: {doc.url}\n{' · '.join(m for m in meta if m)}\n{doc.content}"
         )
     if not chunks:
-        return "", []
-    return "\n\n【检索结果】（citations 只能取下列 URL）\n" + "\n\n".join(chunks), urls
+        return "", {}
+    return "\n\n【检索结果】（citations 只能取下列 URL）\n" + "\n\n".join(chunks), docs
+
+
+def evidence_block(results: list[dict], *, limit: int = 8) -> tuple[str, list[str]]:
+    """保留旧接口的证据块和可引用 URL 列表。"""
+    block, docs = evidence_documents(results, limit=limit)
+    return block, list(docs)
 
 
 async def asearch_evidence(

@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from predictor.config import Settings  # noqa: E402
 from predictor.data.storage import Storage  # noqa: E402
-from predictor.llm.client import LLMClient  # noqa: E402
+from predictor.llm.client import LLMClient, require_legacy_network  # noqa: E402
 from predictor.resolution.llm_resolver import LLMResolver  # noqa: E402
 
 
@@ -100,13 +100,15 @@ def _review_one(row: dict, resolver: LLMResolver) -> tuple[dict, str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="过期 B 类题批量复核（只读，不写库）")
-    ap.add_argument("--db", default=Settings().db_path)
+    ap.add_argument("--db")
     ap.add_argument("--limit", type=int, default=0, help="只复核前 N 题（0=全部）")
     ap.add_argument("--out", default="data/backlog-b-review-20261116.csv")
     ap.add_argument("--workers", type=int, default=3, help="并发复核数（默认 3）")
     args = ap.parse_args()
 
-    questions = _snapshot(args.db, args.limit or None)
+    require_legacy_network()
+    settings = Settings()
+    questions = _snapshot(args.db or settings.db_path, args.limit or None)
     if not questions:
         print("无过期 B 类题")
         return 0
@@ -120,7 +122,7 @@ def main() -> int:
     fieldnames = [
         "qid", "title", "closes_at", "outcome", "confidence", "citations", "reviewed_at", "note",
     ]
-    client = LLMClient(**Settings().llm_client_kwargs)
+    client = LLMClient(**settings.llm_client_kwargs)
     resolver = LLMResolver(client, storage=None)
     append = out_path.exists()
     with out_path.open("a" if append else "w", newline="", encoding="utf-8-sig") as f:

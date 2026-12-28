@@ -190,6 +190,7 @@ def predict_existing(qid: int, engine: str, st: Storage, settings: Settings) -> 
 
 def publish_question(qid: int, st: Storage) -> dict[str, Any]:
     """草稿题转公开（审核门）。"""
+    st.require_writable()
     # 注意：duckdb 的 UPDATE rowcount 恒为 -1，不能用它判断是否命中 → UPDATE 后 SELECT 验证
     st._conn.execute("UPDATE questions SET is_public = TRUE WHERE id = ?", [qid])
     row = st._conn.execute("SELECT is_public FROM questions WHERE id = ?", [qid]).fetchone()
@@ -212,6 +213,9 @@ def _load_project_env() -> None:
 
 
 def main() -> None:
+    from contextlib import closing
+
+    from predictor.ops.cutover import protected, require_scratch
     ap = argparse.ArgumentParser(description="Foresight 预测引擎 CLI")
     ap.add_argument("title", nargs="*", help="预测问题文本")
     ap.add_argument("--closes", default=None, help="揭晓日期 YYYY-MM-DD，默认 30 天后")
@@ -239,6 +243,32 @@ def main() -> None:
     )
     args = ap.parse_args()
 
+    if args.publish is None and args.qid is None and not args.title:
+        ap.error("需要提供预测问题文本，或用 --publish <id> / --qid <id>")
+    if protected(_project_root()):
+        # Never interpret an arbitrary legacy question as a new administrative subcommand.
+        result={"ok":False,"reason":"已切换至新协议。请用 pi 或 foresight-lab 发起预测。"}
+        if args.db and (args.publish is not None or args.qid is not None):
+            if args.publish is not None:
+                require_scratch(args.db,root=_project_root())
+                with closing(Storage(args.db)) as st:
+                    st.create_schema()
+                    result=publish_question(args.publish,st)
+            elif args.db==":memory:" or not Path(args.db).is_file():
+                result["reason"]=f"题目不存在: {args.qid}"
+            else:
+                with closing(Storage(args.db,read_only=True)) as st:
+                    try:
+                        q=st.get_question(args.qid)
+                    except KeyError:
+                        result["reason"]=f"题目不存在: {args.qid}"
+                    else:
+                        if q.outcome is not None:
+                            result["reason"]="已揭晓，不再预测"
+                        elif q.closes_at<=datetime.now():
+                            result["reason"]="已到期，交揭晓轮处理"
+        print(json.dumps(result,ensure_ascii=False))
+        return
     _load_project_env()
     settings = Settings()
     db_arg = args.db

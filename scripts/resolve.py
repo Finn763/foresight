@@ -44,6 +44,10 @@ def main() -> None:
         ap.error(str(e))
     resolved = 0
     for qid, outcome, source in rows:
+        source=(source or "").strip()
+        if not source or source.casefold().startswith(("llm","polymarket","fallback","模型","人工智能")):
+            print(f"跳过 #{qid}，归档建议或缺少独立来源")
+            continue
         try:
             q = st.get_question(qid)
         except KeyError:

@@ -16,7 +16,7 @@ from predictor.config import Settings
 from predictor.data.gdelt_source import GDELTSource
 from predictor.data.storage import Storage
 from predictor.eval.backtest import require_outcome
-from predictor.llm.client import LLMClient
+from predictor.llm.client import LLMClient, require_legacy_network
 from predictor.pipeline import run_prediction
 
 BUCKET_ORDER = ("<=7", "7-30", "30-90", ">=90")
@@ -98,6 +98,7 @@ def main() -> int:
     ap.add_argument("--truthset", default="data/truthset/v1.jsonl")
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()
+    require_legacy_network()
     settings = Settings()
     client = LLMClient(**settings.llm_client_kwargs)
     rows = load_truthset(Path(args.truthset))

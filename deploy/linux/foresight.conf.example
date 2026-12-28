@@ -1,0 +1,13 @@
+# 由 root 管理。仅接受逐行 KEY=value，无引号、变量展开或 shell 命令。
+FORESIGHT_HOME=/var/lib/foresight/nextgen
+FORESIGHT_DATABASE_URL=postgresql:///foresight?host=/run/postgresql&user=foresight&port=5432&requirepeer=postgres
+FORESIGHT_BACKUP_DIR=/var/lib/foresight/backups
+FORESIGHT_RETAIN_BACKUPS=14
+FORESIGHT_OFFLINE=true
+FORESIGHT_PROVIDER=none
+FORESIGHT_MODEL_ENABLED=false
+FORESIGHT_SEARCH_ENABLED=false
+FORESIGHT_MAX_NEW_PER_DAY=0
+FORESIGHT_DAILY_CNY=0
+FORESIGHT_MONTHLY_CNY=0
+FORESIGHT_JOB_TIMEOUT=720
